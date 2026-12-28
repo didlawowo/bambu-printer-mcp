@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import { type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
+import type * as THREE from 'three';
 import { EventEmitter } from 'events';
 import { type ProcessOverrides } from '../slicer/process-overrides.js';
 export type ProgressCallback = (progress: number, message?: string) => void;
@@ -28,6 +29,8 @@ export type SlicerType = typeof SLICER_TYPES[number];
 export declare function normalizeSlicerType(rawSlicerType: string): SlicerType;
 export declare function isBambuCompatibleSlicer(slicerType: SlicerType): boolean;
 export interface BambuSliceOptions {
+    /** The request's own cancellation: aborting it stops the slicer (the MCP client cancelled the call). */
+    signal?: AbortSignal;
     uptodate?: boolean;
     repetitions?: number;
     orient?: boolean;
@@ -37,10 +40,11 @@ export interface BambuSliceOptions {
     skipObjects?: string;
     loadFilaments?: string;
     loadFilamentIds?: string;
-    filamentColours?: string[];
+    filamentColours?: (string | undefined)[];
     bedType?: string;
     nozzleType?: string;
-    nozzleVolumeType?: 'Standard' | 'High Flow';
+    nozzleVolumeType?: StudioFlow;
+    filamentNozzles?: FilamentNozzle[];
     enableTimelapse?: boolean;
     allowMixTemp?: boolean;
     scale?: number;
@@ -51,6 +55,8 @@ export interface BambuSliceOptions {
     skipModifiedGcodes?: boolean;
     slicePlate?: number;
     processOverrides?: ProcessOverrides;
+    pauseAtLayers?: number[];
+    customGcodesFile?: string;
 }
 /** Bambu Studio's or OrcaSlicer's own result.json, parsed verbatim. */
 export type SlicerResult = Record<string, unknown>;
@@ -66,6 +72,10 @@ export type SliceOutput = {
 export declare class SlicerRunError extends Error {
     readonly slicerResult?: SlicerResult | undefined;
     readonly slicerText: string;
+    /** What a person is told for a slicer's refusal: a plain sentence, never its own words (src/slicer/slicer-messages.ts). */
+    readonly plain?: string;
+    /** The slicer's words and this server's detail, after the plain sentence: what slicer_report.slicer_message keeps. */
+    readonly words: string;
     constructor(detail: string, slicerResult?: SlicerResult | undefined);
 }
 export declare class STLManipulator extends EventEmitter {
@@ -76,6 +86,11 @@ export declare class STLManipulator extends EventEmitter {
      * Generate a unique operation ID
      */
     private generateOperationId;
+    /**
+     * A new folder for one slice's outputs, under TEMP_DIR/slices. A sliced file's path stays valid for a day after
+     * its slice (callers print from it); older slice folders are removed as new slices start.
+     */
+    private newSliceFolder;
     private getAvailableProfileRoots;
     private findProfileFile;
     private buildFilamentIdIndex;
@@ -194,6 +209,7 @@ export declare class STLManipulator extends EventEmitter {
      * error_string and plate warnings.
      */
     sliceSTLWithResult(stlFilePath: string, slicerType: SlicerType, slicerPath: string, slicerProfile?: string, progressCallback?: ProgressCallback, printerPreset?: string, bambuOptions?: BambuSliceOptions): Promise<SliceOutput>;
+    private sliceSTLOnce;
     /**
      * Enhanced version of confirmTemperatures with better error handling
      * @param gcodePath Path to the G-code file

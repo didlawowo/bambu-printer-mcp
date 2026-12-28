@@ -23,14 +23,52 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
+import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { profileJsonFiles } from './profile-files.js';
-/* -------------------------------------------------------------------------- */
-/* Indexing                                                                    */
-/* -------------------------------------------------------------------------- */
+import { filamentDiameter, is285Filament, readFilamentNozzles, studioFlow } from "../h3c-nozzles.js";
+import { normalizeMaterial } from "../safety/limits.js";
+const MAX_PARSED_PROFILE_CACHE = 8000;
+const parsedProfileCache = new Map();
+async function readProfileJsonCached(filePath) {
+    let stat;
+    try {
+        stat = await fs.stat(filePath);
+    }
+    catch {
+        parsedProfileCache.delete(filePath);
+        return { status: "unreadable" };
+    }
+    const cached = parsedProfileCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size) {
+        return cached.data ? { status: "ok", data: cached.data } : { status: "malformed" };
+    }
+    let raw;
+    try {
+        raw = await fs.readFile(filePath, "utf8");
+    }
+    catch {
+        parsedProfileCache.delete(filePath);
+        return { status: "unreadable" };
+    }
+    let data = null;
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            data = parsed;
+        }
+    }
+    catch {
+        data = null;
+    }
+    if (parsedProfileCache.size >= MAX_PARSED_PROFILE_CACHE)
+        parsedProfileCache.clear();
+    parsedProfileCache.set(filePath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, data });
+    return data ? { status: "ok", data } : { status: "malformed" };
+}
 /**
  * Build a name -> {filePath, data} map for every JSON in
  * <profilesRoot>/<vendor>/{machine,process,filament}/.
@@ -40,44 +78,36 @@ import { profileJsonFiles } from './profile-files.js';
  * abstract bases like `fdm_machine_common` and `fdm_bbl_3dp_001_common`,
  * because those are the parents we'll walk to.
  */
-async function buildNameIndex(profilesRoot, vendor, userProfileRoots = []) {
+async function buildNameIndex(profilesRoot, vendor, userProfileRoots = [], kinds = ["machine", "process", "filament"]) {
     const index = new Map();
     index.malformed = [];
-    const subdirs = ["machine", "process", "filament"];
     const directories = [
-        ...subdirs.map(sub => path.join(profilesRoot, vendor, sub)),
-        ...userProfileRoots.flatMap(root => ['process', 'filament'].map(sub => path.join(root, sub))),
+        ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
+        ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
     ];
-    for (const dir of directories) {
-        for (const filePath of profileJsonFiles(dir)) {
-            let raw;
-            try {
-                raw = await fs.readFile(filePath, "utf8");
-            }
-            catch {
+    const filePaths = directories.flatMap(dir => profileJsonFiles(dir));
+    const CHUNK_SIZE = 64;
+    for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
+        const batch = filePaths.slice(start, start + CHUNK_SIZE);
+        const results = await Promise.all(batch.map(filePath => readProfileJsonCached(filePath)));
+        for (let i = 0; i < batch.length; i++) {
+            const filePath = batch[i];
+            const result = results[i];
+            if (result.status === "unreadable")
                 continue;
-            }
-            let data;
-            try {
-                data = JSON.parse(raw);
-            }
-            catch {
+            if (result.status === "malformed") {
                 // Malformed profile -- skip, don't poison the index. A reference to
                 // it still fails, and the error names the skipped file.
                 index.malformed.push(filePath);
                 continue;
             }
-            if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                index.malformed.push(filePath);
-                continue;
-            }
-            const name = data["name"];
+            const name = result.data["name"];
             if (typeof name !== "string" || name.length === 0)
                 continue;
             // First-write wins. BBL doesn't have name collisions in practice;
             // log if it ever does so we notice.
             if (!index.has(name)) {
-                index.set(name, { filePath, data });
+                index.set(name, { filePath, data: result.data });
             }
         }
     }
@@ -94,17 +124,30 @@ async function buildNameIndex(profilesRoot, vendor, userProfileRoots = []) {
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
-function flattenByName(leafName, index, visiting = new Set()) {
+function cloneProfile(obj) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        out[k] = v !== null && typeof v === "object" ? structuredClone(v) : v;
+    }
+    return out;
+}
+export function flattenByName(leafName, index, visiting = new Set(), memo) {
     if (visiting.has(leafName)) {
         throw new Error(`Profile inheritance cycle detected (inherits/include): ${[...visiting, leafName].join(" -> ")}`);
     }
+    const memoized = memo?.get(leafName);
+    if (memoized)
+        return cloneProfile(memoized);
     const entry = index.get(leafName);
     if (!entry) {
         throw new Error(`Profile "${leafName}" not found in index. The profile tree is incomplete or the name is misspelled.${describeMalformed(index)}`);
     }
     visiting.add(leafName);
     try {
-        return flattenData(entry.data, index, visiting);
+        const flat = flattenData(entry.data, index, visiting, memo);
+        if (memo)
+            memo.set(leafName, cloneProfile(flat));
+        return flat;
     }
     finally {
         visiting.delete(leafName);
@@ -117,21 +160,53 @@ function describeMalformed(index) {
     const shown = malformed.slice(0, 5).map((file) => path.basename(file)).join(", ");
     return ` Skipped ${malformed.length} unreadable or malformed profile file(s): ${shown}${malformed.length > 5 ? ", ..." : ""}.`;
 }
-function flattenData(data, index, visiting = new Set()) {
+function flattenData(data, index, visiting = new Set(), memo) {
     const parent = data["inherits"];
     const merged = typeof parent === "string" && parent.length > 0
-        ? flattenByName(parent, index, visiting)
+        ? flattenByName(parent, index, visiting, memo)
         : {};
     // Includes may themselves inherit or include templates. Each level wins
     // over its parent, then the including profile's own settings win last.
-    applyIncludes(merged, data, index, visiting);
-    Object.assign(merged, data);
+    applyIncludes(merged, data, index, visiting, memo);
+    for (const [key, value] of Object.entries(data)) {
+        merged[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
+    }
     delete merged["include"];
     return merged;
 }
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export async function resolveBblMachineProfile(profilesRoot, machineLeaf) {
+    const machineOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['machine']);
+    if (machineOnly.has(machineLeaf)) {
+        try {
+            return flattenByName(machineLeaf, machineOnly);
+        }
+        catch { /* fall through to full index if cross-kind reference */ }
+    }
     return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
+}
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export async function resolveBblFilamentProfile(profilesRoot, filamentName) {
+    const filamentOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['filament']);
+    const fastEntry = filamentOnly.get(filamentName);
+    if (fastEntry && fastEntry.data["type"] === "filament") {
+        try {
+            return flattenByName(filamentName, filamentOnly);
+        }
+        catch { /* fall through to full index */ }
+    }
+    const index = await buildNameIndex(profilesRoot, 'BBL');
+    const entry = index.get(filamentName);
+    if (!entry) {
+        throw new Error(`Filament profile "${filamentName}" was not found in ${path.join(profilesRoot, 'BBL')}. Use the exact profile name, e.g. "Bambu PLA Basic @BBL X1C".${describeMalformed(index)}`);
+    }
+    if (entry.data["type"] !== "filament") {
+        throw new Error(`Profile "${filamentName}" is a ${String(entry.data["type"] ?? "non-filament")} profile, not a filament profile.`);
+    }
+    return flattenByName(filamentName, index);
 }
 /** Keys of an include template that describe the template, not the config. */
 const INCLUDE_METADATA_KEYS = new Set(["name", "type", "from", "instantiation", "inherits", "include", "setting_id"]);
@@ -143,7 +218,7 @@ const INCLUDE_METADATA_KEYS = new Set(["name", "type", "from", "instantiation", 
  * the generic G-code inherited from `fdm_machine_common` & co, which is
  * wrong for the printer (no AMS filament load, other printer's moves).
  */
-function applyIncludes(target, profile, index, visiting) {
+function applyIncludes(target, profile, index, visiting, memo) {
     const raw = profile["include"];
     if (raw === undefined || raw === null)
         return;
@@ -160,7 +235,7 @@ function applyIncludes(target, profile, index, visiting) {
             throw new Error(`Profile "${String(profile["name"])}" includes "${name}", which is not in the index. ` +
                 `Refusing to fall back to inherited defaults (wrong G-code for this printer).${describeMalformed(index)}`);
         }
-        for (const [key, value] of Object.entries(flattenByName(name, index, visiting))) {
+        for (const [key, value] of Object.entries(flattenByName(name, index, visiting, memo))) {
             if (!INCLUDE_METADATA_KEYS.has(key))
                 target[key] = value;
         }
@@ -203,6 +278,14 @@ function deriveNozzleVolumeType(flat, override) {
     }
     const def = flat["default_nozzle_volume_type"];
     if (Array.isArray(def) && def.every((v) => typeof v === "string")) {
+        // Studio's H3C default lists nine dock capabilities (including a TPU285
+        // dock) for one extruder. Select Standard only for this stock rack;
+        // explicit project flow settings still go through the check above.
+        if (flat.printer_model === "Bambu Lab H3C" && inferExtruderCount(flat) === 1 &&
+            def.length === 9 && def.every((v, i) => v === (i === 7 ? "TPU285" : "Standard"))) {
+            flat.nozzle_volume_type = ["Standard"];
+            return;
+        }
         enforceMatchingNozzles(def);
         flat["nozzle_volume_type"] = [...def];
         return;
@@ -211,10 +294,8 @@ function deriveNozzleVolumeType(flat, override) {
     flat["nozzle_volume_type"] = Array(extruderCount).fill("Standard");
 }
 /**
- * Hardware invariant: all nozzles on a Bambu printer have identical flow
- * type (and diameter). If a profile somehow declares mixed types it's
- * either bad input or a future mistake -- fail loud so we don't ship
- * gcode that could damage the printer.
+ * Keep the uniform extruder path separate from H3C rack assignments.
+ * A rack has a single entry here, even for mixed flows.
  */
 function enforceMatchingNozzles(arr) {
     if (arr.length <= 1)
@@ -222,9 +303,7 @@ function enforceMatchingNozzles(arr) {
     const first = arr[0];
     for (let i = 1; i < arr.length; i++) {
         if (arr[i] !== first) {
-            throw new Error(`nozzle_volume_type entries must all match (Bambu hardware invariant). ` +
-                `Got: ${JSON.stringify(arr)}. ` +
-                `Both nozzles on H2-series printers always have identical flow type.`);
+            throw new Error(`nozzle_volume_type entries must all match (uniform extruder hardware invariant). Got: ${JSON.stringify(arr)}. Use filament_nozzles for H3C dock assignments.`);
         }
     }
 }
@@ -250,6 +329,35 @@ function assertNozzleVariantDeclared(flat, volumeType, machineLeaf) {
         throw new Error(`Slicing for a ${volumeType} nozzle is refused: "${machineLeaf}" declares no ${volumeType} variant ` +
             `for extruder ${i + 1} (declared: ${declared.join(", ") || "none"}).`);
     }
+}
+/**
+ * The H3C has a separate hotend for 2.85 mm TPU. TPU thicker than 2.5 mm prints only
+ * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
+ * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
+ */
+export function assertH3cFilamentPath(filamentFlats, flows) {
+    filamentFlats.forEach((filament, i) => {
+        const { filament_diameter: raw, filament_extruder_variant: variants, filament_type: material } = filament;
+        const entries = Array.isArray(raw) ? raw : [raw];
+        const diameter = filamentDiameter(entries[0]);
+        if (raw !== undefined && (diameter === undefined || entries.some(value => filamentDiameter(value) !== diameter)))
+            throw new Error(`H3C filament ${i + 1} has a missing or inconsistent filament diameter.`);
+        const needs285 = diameter !== undefined && is285Filament(diameter);
+        const declares285 = (Array.isArray(variants) ? variants : [variants]).some(v => /\bTPU285$/i.test(String(v).trim()));
+        if (declares285 && !needs285)
+            throw new Error(`H3C filament ${i + 1} declares TPU285 but lacks a matching 2.85 mm filament diameter.`);
+        if (needs285 && flows[i] === "TPU285") {
+            const types = Array.isArray(material) ? material : [material];
+            if (!types.length || types.some(value => normalizeMaterial(value) !== "TPU"))
+                throw new Error(`H3C filament ${i + 1} must declare TPU for the TPU285 hotend.`);
+            return;
+        }
+        if (!needs285 && flows[i] !== "TPU285")
+            return;
+        throw new Error(needs285
+            ? `Filament ${i + 1} is 2.85 mm TPU, which prints only from the H3C's TPU285 hotend. Give it a filament_nozzles entry with flow "tpu285" and the 0.4, 0.6 or 0.8 mm diameter of its profile.`
+            : `Filament ${i + 1} is 1.75 mm filament, which can't print from the H3C's TPU285 hotend. Give it a standard or high_flow entry in filament_nozzles.`);
+    });
 }
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
 /** BambuStudio's built-in filament_colour default. */
@@ -435,7 +543,7 @@ function ensureMachineInCompatList(flat, machineLeaf) {
         return;
     }
     if (!list.includes(machineLeaf)) {
-        list.push(machineLeaf);
+        flat["compatible_printers"] = [...list, machineLeaf];
     }
 }
 function stripNozzleSuffix(name) {
@@ -506,6 +614,43 @@ function normalizeForCli(flat, kind, leafName) {
     // the correct list ([machine_leaf_name]) so just preserve.
     // _condition fields can stay null (string-typed, tolerated as null).
 }
+/**
+ * A designer project_settings.config carries flush_volumes_matrix (N*N) and
+ * flush_volumes_vector (2*N) sized for its own filament count. When reused as a
+ * process template for a different number of filaments (e.g. a 2-colour plate
+ * using a 1-colour project template), Bambu Studio rejects the mismatched size.
+ */
+/**
+ * Merge caller/custom positional filament colours with a 3MF project's embedded
+ * filament_colour list:
+ * - When a single profile was expanded across a multi-slot project, expand a
+ *   single colour entry alongside it so length matches targetCount.
+ * - For mixed [custom, null] entries (where null slots carry undefined), keep
+ *   each custom colour and fall back per slot to the project's colour.
+ */
+export function resolveFilamentColoursForBundle(optionColours, projectColours, targetCount, expandedFromSingle = false) {
+    if (!optionColours || optionColours.length === 0)
+        return projectColours;
+    const expanded = expandedFromSingle && optionColours.length === 1 && targetCount > 1
+        ? Array(targetCount).fill(optionColours[0])
+        : optionColours;
+    if (expanded.length !== targetCount)
+        return expanded;
+    return expanded.map((colour, index) => colour ?? projectColours?.[index]);
+}
+export function stripMismatchedFlushVolumes(processFlat, filamentCount) {
+    if (filamentCount <= 0)
+        return false;
+    const matrix = processFlat["flush_volumes_matrix"];
+    const vector = processFlat["flush_volumes_vector"];
+    const badMatrix = Array.isArray(matrix) && matrix.length !== filamentCount * filamentCount;
+    const badVector = Array.isArray(vector) && vector.length !== filamentCount * 2;
+    if (!badMatrix && !badVector)
+        return false;
+    delete processFlat["flush_volumes_matrix"];
+    delete processFlat["flush_volumes_vector"];
+    return true;
+}
 function applyBedType(processFlat, bedType) {
     if (!bedType)
         return;
@@ -566,8 +711,35 @@ export async function flattenForCli(opts) {
         const source = opts.sourceProfiles?.filaments?.[i];
         return source ? flattenData(source, index) : flattenByName(n, index);
     });
+    // Do this before ensureMachineInCompatList. A compatibility entry added
+    // for the primary machine by the CLI adapter is not preset evidence.
+    if (opts.filamentNozzles) {
+        const nozzles = readFilamentNozzles(opts.filamentNozzles);
+        if (machineFlat.printer_model !== "Bambu Lab H3C" || opts.sourceProfiles?.machine ||
+            nozzles.length !== filamentFlats.length || String(machineFlat.extruder_max_nozzle_count) !== "9")
+            throw new Error("H3C requires its bundled machine and one nozzle choice per declared filament slot.");
+        assertH3cFilamentPath(filamentFlats, nozzles.map(studioFlow));
+        const sizes = new Set(nozzles.map(n => n.diameter));
+        if (sizes.size === 1 && Number(machineFlat.nozzle_diameter) !== nozzles[0].diameter)
+            throw new Error("For a single H3C diameter, select the matching nozzle_diameter machine preset.");
+        for (const [i, nozzle] of nozzles.entries()) {
+            const preset = `Bambu Lab H3C ${nozzle.diameter} nozzle`;
+            const tool = flattenByName(preset, machineIndex);
+            const filament = filamentFlats[i];
+            const variant = 'Direct Drive ' + studioFlow(nozzle);
+            if (tool.printer_model !== "Bambu Lab H3C" || String(tool.nozzle_diameter) !== String(nozzle.diameter) ||
+                !Array.isArray(tool.printer_extruder_variant) || !tool.printer_extruder_variant.includes(variant))
+                throw new Error(`H3C machine preset "${preset}" lacks the requested ${variant} nozzle.`);
+            if (!Array.isArray(filament.compatible_printers) || !filament.compatible_printers.includes(preset) ||
+                !Array.isArray(filament.filament_extruder_variant) || !filament.filament_extruder_variant.includes(variant))
+                throw new Error(`Filament ${i + 1} needs an H3C profile compatible with ${nozzle.diameter} mm ${studioFlow(nozzle)}.`);
+        }
+    }
     // CLI-specific post-processing on machine profile only.
     deriveNozzleVolumeType(machineFlat, opts.nozzleVolumeType);
+    // Without a choice per filament, every filament prints from the primary flow.
+    if (!opts.filamentNozzles && machineFlat.printer_model === "Bambu Lab H3C")
+        assertH3cFilamentPath(filamentFlats, filamentFlats.map(() => String(machineFlat.nozzle_volume_type[0])));
     if (opts.nozzleVolumeType)
         assertNozzleVariantDeclared(machineFlat, opts.nozzleVolumeType, opts.machineLeaf);
     applyMachineModelBedMetadata(machineFlat, machineIndex);
@@ -584,8 +756,12 @@ export async function flattenForCli(opts) {
     // Normalize each flattened profile for CLI consumption.
     normalizeForCli(machineFlat, "machine", opts.machineLeaf);
     normalizeForCli(processFlat, "process", opts.processLeaf);
+    stripMismatchedFlushVolumes(processFlat, filamentFlats.length);
     filamentFlats.forEach((f, i) => normalizeForCli(f, "filament", opts.filamentLeaves[i]));
     if (opts.filamentColours && opts.filamentColours.length !== filamentFlats.length) {
+        // More colours than slots is a design the loaded filaments can't print in its colours: said plainly (#858).
+        if (opts.filamentColours.length > filamentFlats.length)
+            throw new FilamentSlotsError(opts.filamentColours.length, filamentFlats.length);
         throw new Error(`${opts.filamentColours.length} filament colours were supplied for ${filamentFlats.length} filament slots.`);
     }
     filamentFlats.forEach((f, i) => ensureFilamentColour(f, opts.filamentColours?.[i]));
@@ -600,7 +776,8 @@ export async function flattenForCli(opts) {
     // add the machine name to the process/filament compat list. The GUI
     // does this implicitly when saving a project.
     ensureMachineInCompatList(processFlat, opts.machineLeaf);
-    filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
+    if (!opts.filamentNozzles)
+        filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
     // Hash the resolved content so concurrent jobs using the same preset with
     // different overrides never overwrite each other's input files.
     await fs.mkdir(opts.tempDir, { recursive: true });
@@ -630,7 +807,11 @@ async function writeTemp(tempDir, kind, leafName, data) {
     const safe = leafName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 64);
     const filename = `flat-${kind}-${safe}-${hash}.json`;
     const out = path.join(tempDir, filename);
-    await fs.writeFile(out, serialized, "utf8");
+    // A slice running now may be reading this very file (it is named by its content): write it whole elsewhere and
+    // rename it into place, so a reader never sees it truncated or half-written.
+    const partial = `${out}.${crypto.randomUUID()}.partial`;
+    await fs.writeFile(partial, serialized, "utf8");
+    await fs.rename(partial, out);
     return out;
 }
 /* -------------------------------------------------------------------------- */

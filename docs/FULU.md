@@ -80,6 +80,7 @@ This is an optional, advanced connection path. The MCP implements the framed std
 | Setting | Purpose |
 |---|---|
 | `BAMBU_NETWORK_BRIDGE_COMMAND` | Full trusted shell command for the host binary or platform wrapper. Do not point this at the slicer GUI or another MCP server. |
+| `BAMBU_NETWORK_BRIDGE_IMAGE` | Instead of a command: a Docker image holding FULU's Linux host. See [Run the host in Docker](#run-the-host-in-docker). A command, when set, wins. |
 | `BAMBU_MODEL` | Exact target printer model; required for printing. |
 | `BAMBU_DEV_ID` | Fallback device ID if no printer serial is resolved. An explicit tool `dev_id` takes priority over the serial and this setting; use it when several printers are configured. |
 | `BAMBU_NETWORK_CONFIG_DIR` | Persistent writable agent config/log directory. Default: `~/.config/bambu-printer-mcp/bambu-network`. |
@@ -124,9 +125,9 @@ Use the same variable values in a desktop client's `env` object. Quote paths con
 
 FULU's [installation instructions](https://github.com/FULU-Foundation/OrcaSlicer-bambulab#windows) require **WSL 2** and a restart after enabling its Windows features. Follow those instructions for the slicer/runtime build you install.
 
-For MCP bridge testing, running both the Node.js MCP server and Linux bridge host **inside the same WSL environment** avoids passing Windows paths to a Linux process. Install Node.js/npm there, use the Linux settings above, and reference shared files with paths such as `/mnt/c/Users/yourname/Downloads/bracket.gcode.3mf`. The MCP and bridge must both be able to read that exact path. Configure a desktop MCP client to launch the server in that WSL environment, with the bridge settings available there.
+For MCP bridge testing, running both the Node.js MCP server and Linux bridge host **inside the same WSL environment** (for example FULU's bundled `PJARCZAK-BAMBU` distro) avoids passing Windows paths to a Linux process. Install Node.js/npm there, use the Linux settings above (with `PJARCZAK_BAMBU_PLUGIN_DIR` pointing at the folder containing `libbambu_networking.so` and `libBambuSource.so` as seen from inside WSL — for example `/mnt/c/Users/<you>/AppData/Roaming/OrcaSlicer/plugins` if they live in `%APPDATA%\OrcaSlicer\plugins`), and reference shared files with paths such as `/mnt/c/Users/yourname/Downloads/bracket.gcode.3mf`. The MCP and bridge must both be able to read that exact path. Configure a desktop MCP client to launch the server in that WSL environment (for example `wsl.exe -d PJARCZAK-BAMBU ... npx -y bambu-printer-mcp`), with the bridge settings exported inside WSL.
 
-A native Windows MCP calling `wsl.exe` only for the bridge needs a wrapper that translates paths in both directions or otherwise makes identical paths accessible. This MCP forwards file paths unchanged; a Windows `C:\...` path is not automatically converted to `/mnt/c/...`. Do not mistake a successful handshake for a working upload.
+A native Windows MCP (`platform: "win32"`) calling `wsl.exe` only for the bridge is not turnkey: this MCP does not auto-discover WSL wrappers, only auto-populates `PJARCZAK_BAMBU_NETWORK_SO` / `PJARCZAK_BAMBU_SOURCE_SO` from `PJARCZAK_BAMBU_PLUGIN_DIR` on Linux, and forwards file paths unchanged (`C:\...` is not automatically converted to `/mnt/c/...`). Do not mistake a successful handshake for a working upload.
 
 ### macOS
 
@@ -149,6 +150,26 @@ The upstream [Lima wrapper](https://github.com/FULU-Foundation/OrcaSlicer-bambul
 
 The Linux guest must see the project file and writable config/log directory at the same absolute paths the MCP passes. A Docker/VM wrapper that mounts only the runtime libraries is insufficient for printing. If files are missing or the host crashes with an architecture error, resolve the upstream runtime installation before trying print commands.
 
+### Run the host in Docker
+
+On a Mac, or any machine without the x86-64 Linux runtime installed natively, the server can run FULU's Linux host in a Docker image itself. Set `BAMBU_NETWORK_BRIDGE_IMAGE` instead of `BAMBU_NETWORK_BRIDGE_COMMAND`:
+
+| Setting | Purpose |
+|---|---|
+| `BAMBU_NETWORK_BRIDGE_IMAGE` | The image. It holds FULU's host runtime in `/fulu` (`pjarczak_bambu_linux_host` and `ca-certificates.crt`) and the 02.05.02.5x networking plug-in in `/plugins` (`libbambu_networking.so`, `libBambuSource.so`), on an x86-64 Linux with glibc 2.38 or later (Ubuntu 24.04). |
+| `BAMBU_NETWORK_BRIDGE_DOCKER` | The `docker` executable. Default `docker` on the server's `PATH`; a desktop client's `PATH` often lacks Homebrew, so give the full path. |
+| `BAMBU_NETWORK_BRIDGE_DOCKER_HOST` | Optional `docker --host`, such as a Colima profile's `unix://…/docker.sock`. The global Docker context is never changed. |
+| `BAMBU_NETWORK_BRIDGE_COLIMA_PROFILE` | Optional. When Docker doesn't answer, the server runs `colima start --profile <name> --activate=false` once and waits for it. A running profile is never stopped or restarted. |
+| `BAMBU_NETWORK_BRIDGE_COLIMA_HOME` | Optional `COLIMA_HOME` for that profile. |
+| `BAMBU_NETWORK_BRIDGE_COLIMA` | Optional `colima` executable. Default `colima`. |
+
+The server runs `docker run --rm -i --platform linux/amd64 --network host` with the image's host piped through `cat` (FULU #50) and the plug-in paths, CA bundle and country/expected-version settings passed in. It mounts, at the same absolute paths, the folders the host must see:
+
+- the agent's config folder (`BAMBU_NETWORK_CONFIG_DIR`, or this server's own default). The host aborts when it can't open that folder (FULU #54). Each print's checked snapshot is written to `print-snapshots` inside it, because the plug-in uploads that file;
+- `BAMBU_NETWORK_CERT_DIR`, when it is set outside the config folder.
+
+The Docker VM must share those folders with the computer. Colima shares your home folder by default, but not `/tmp` or `/var/folders` (macOS's temporary folders), which is why the snapshots don't go there. A folder the VM doesn't share is mounted empty, and the host then can't start or upload.
+
 ## Probe without printing
 
 Use these MCP calls in order:
@@ -168,6 +189,8 @@ The bridge's default config directory is separate from the slicer's. Logging int
 Use the authentication/session configuration supported by your installed runtime and verify it with `net.is_user_login`. If that runtime supplies a compatible `user_info` JSON value, `BAMBU_NETWORK_USER_INFO` passes it to `net.change_user` after agent initialization. It is not your plain account password, and this project does not define a universal token schema or automatically copy the GUI's session. Use an authenticated config directory only when supported by your runtime, with the correct region and filesystem access.
 
 On Linux, a contributor reports that copying the FULU GUI's own `BambuNetworkEngine.conf` from FULU OrcaSlicer's configuration folder into `BAMBU_NETWORK_CONFIG_DIR` makes `net.is_user_login` return `true` without `BAMBU_NETWORK_USER_INFO`. That file holds your account session: keep it private and out of issue reports. The server never copies it for you. This uses FULU's login, not Bambu Studio's.
+
+A host in a container or VM also needs a CA bundle for the plug-in's HTTPS calls to Bambu Cloud. Without one, a cloud print fails with `-3010` and `curl: SSL certificate problem: unable to get local issuer certificate`. Set `SSL_CERT_FILE` and `CURL_CA_BUNDLE` to a CA bundle inside the guest, and `SSL_CERT_DIR` to its certificate folder (for example `/etc/ssl/certs`), as FULU's own `tools/pjarczak_bambu_runtime/wsl/pjarczak_wsl_run_host.sh` does. For Docker, add `-e SSL_CERT_FILE=… -e CURL_CA_BUNDLE=… -e SSL_CERT_DIR=/etc/ssl/certs` to the `docker run` in your bridge command.
 
 If login cannot be established, stop at the probe and use direct LAN where supported, or use FULU's own UI. Cloud bridge jobs still require Bambu services; they are not the cloud-free workflow described at the top of this guide. Keep tokens, access codes, account JSON, and unredacted logs out of public issues.
 
@@ -213,9 +236,9 @@ For the equivalent `print_3mf` calls, add `connection_mode: "bambu_network"`. It
 
 | `bambu_network_method` | Runtime call | Default/use |
 |---|---|---|
-| `start_print` | `net.start_print` | Default for cloud |
+| `start_print` | `net.start_print` | Cloud upload; the cloud default's fallback after a failure before the print command, and the route for a printer with no storage |
 | `start_local_print` | `net.start_local_print` | Default for LAN |
-| `start_local_print_with_record` | `net.start_local_print_with_record` | Local job with task-record behavior |
+| `start_local_print_with_record` | `net.start_local_print_with_record` | Default for cloud: LAN upload, task recorded in the account, sent in the cloud session |
 | `start_send_gcode_to_sdcard` | `net.start_send_gcode_to_sdcard` | Advanced runtime-specific transfer |
 | `start_sdcard_print` | `net.start_sdcard_print` | Advanced runtime-specific SD-card start |
 
@@ -251,6 +274,10 @@ These failures come from upstream software, not from this server. The server wor
 | Missing library / architecture / VM error | Check the matching upstream runtime, CPU architecture, library directory, and platform wrapper. |
 | Handshake works, file upload fails | Verify the project and config paths inside the host/VM/WSL process, including read/write permissions. |
 | Agent ready, cloud print rejected | Verify login, region, and device ID; `agentReady` is not an authenticated-session guarantee. |
+| Cloud print `-3010`, `SSL certificate problem` | Give the containerized host a CA bundle; see [cloud authentication](#cloud-authentication). |
+| Cloud print `-3120`, `[http code]: 403 … [reason]: internal blocking` | Bambu Cloud refused to create the print task after the upload finished. Seen with `start_print` on a cloud-bound P1S (firmware 01.10.00.00) with plug-in 02.05.02.58 on 2026-11-03; Bambu Studio and OrcaSlicer users report the same error ([BambuStudio #8404](https://github.com/bambulab/BambuStudio/issues/8404), [OrcaSlicer #13277](https://github.com/OrcaSlicer/OrcaSlicer/issues/13277)). The cause is not established. Since 1.1.55 the cloud default is Studio's own first route, `start_local_print_with_record`, with `start_print` only after a failure before the print command; the error lists both results. A strict VPN or content filter in front of the runtime is one reported cause. |
+| Cloud print `-2120` | Bambu Cloud refused to record the task for the LAN upload. Check the account login and the printer's binding. |
+| A control returns the printer's `err_code` 84033546 (0x0502400A) | Command verification failed. On P1S 01.10, a valid signature with a request ID outside Studio's string `20000`–`29999` window produces this error. Use the updated MCP counter; this code alone does not establish that Developer Mode is required. |
 | Non-zero result or `send msg failed` | Inspect the redacted runtime error and printer diagnostics; do not blindly repeat a possible print submission. |
 | FULU/Orca CLI slicing requested | Use 1.1.11+ with the matching installed profile tree and exact model/nozzle; see the CLI checks above. Use GUI export if preparation or slicing fails. |
 | X2D native transport unavailable | Native printing requires macOS or x86-64 Linux, the optional built helper, and a compatible installed networking plug-in. On Linux, run `bambu-printer-mcp-native-setup` and check it with `--verify`. Legacy FTPS/remote-file starts remain unsupported; keep the X2D model and preset. |

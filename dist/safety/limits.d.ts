@@ -9,6 +9,7 @@
  * H2D: https://cdn1.bambulab.com/documentation/h2d/en/H2D_Laser_Full_Combo_20250305.pdf
  * H2D Pro: https://bambulab.com/en/h2d-pro/tech-specs
  * H2C: https://csm.bblcdn.com/hub/eca403f48aee405393afc97adbbf6422.pdf
+ * H3C: Bambu Studio 211e4497, resources/printers/N10.json and BBL/machine/Bambu Lab H3C 0.4 nozzle.json
  * H2S: https://bambulab.com/it/support/buying-guide
  * P2S: https://blog.bambulab.com/the-icon-redefined-meet-the-p2s-a-completely-reengineered-version-of-the-ultra-productive-p1-series/
  * X2D: https://csm.bblcdn.com/hub/7c58718aaa2e40edab56efb87419a96a.pdf
@@ -27,6 +28,14 @@ export declare const MACHINE_LIMITS: Readonly<Record<string, {
  * (VIRTUAL_TRAY_DEPUTY_ID). The single-nozzle H2S is deliberately absent. */
 export declare const DUAL_NOZZLE_MODELS: ReadonlySet<string>;
 export declare function isDualNozzleModel(model: unknown): boolean;
+/** File models a printer accepts besides its own, keyed by the printer's observed model.
+ * A P1P with the enclosure upgrade kit still reports itself as a P1P, while its jobs are sliced with the P1S
+ * preset. Bambu Studio sends those jobs: resources/printers/C11.json (P1P) lists C12 (P1S) in compatible_machine.
+ * The two models have identical MACHINE_LIMITS, and the file is still checked against the printer's own limits. */
+export declare const ACCEPTED_FILE_MODELS: Readonly<Record<string, ReadonlySet<string>>>;
+export declare function fileModelFitsPrinter(fileModel: string, printerModel: string): boolean;
+/** A model name as this server spells model values: case, a "Bambu Lab" prefix, spaces, underscores and hyphens don't count. */
+export declare function modelSpelling(value: string): string;
 export declare function normalizeModel(value: unknown): string | undefined;
 export declare function normalizeMaterial(value: unknown): string | undefined;
 export declare function validateTemperature(component: 'nozzle' | 'bed' | 'chamber', value: unknown, model: string, materials?: string[]): number;

@@ -1,3 +1,4 @@
+import {trackedMkdtemp} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client as FTPClient } from "basic-ftp";
 import { Client as MCPClient } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import JSZip from "jszip";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 
@@ -15,7 +16,7 @@ const code = (commands = "M104 S220\nM140 S60\nG1 X10 Y10 Z1\n", model = "p1s") 
   `; printer_model = ${model}\n; nozzle_diameter = 0.4\n; filament_type = PLA\n; filament_colour = #FFFFFF\n${commands}`;
 
 async function directory(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bambu-upload-safety-"));
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-upload-safety-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -148,15 +149,78 @@ for (const type of ["gcode", "3mf", "txt"]) {
   });
 }
 
-function fakeFtp(t, entries, listError) {
+// An H2C refuses every STOR under cache/ with "553 Could not create file." and accepts the
+// same bytes at the FTP root, where print_3mf lands its project.
+test("upload-only puts a bare filename at the FTP root on H2-series printers", async t => {
+  const h2c = ["127.0.0.1", "31BTESTUPLOAD", "DUMMY"];
+  const now = Date.now();
+  const file = await artifact(t, "; printer_model = Bambu Lab H2C\n; nozzle_diameter = 0.4;0.4\n; filament_type = PLA\nM104 S220\nM140 S60\nG1 X10 Y10 Z1\n");
+  const { printer, uploads } = capturedUpload();
+  printer.getSafetyStatus = async () => ({ connected: true, model: "h2c", serial: h2c[1], status: "RUNNING",
+    raw: { model: "h2c", gcode_state: "RUNNING", nozzle_diameter: ["0.4", "0.4"], print_error: 0, hms: [] },
+    observation: { source: "mqtt", requestedAt: now, receivedAt: now, identitySource: "report" } });
+  const bare = await printer.uploadFile(...h2c, file, "job.gcode", false, "h2c");
+  assert.match(bare.remotePath, /^\/checked-[a-f0-9-]+-job\.gcode$/, "a root path is returned as /<name>");
+  assert.equal(uploads[0].remote, bare.remotePath);
+  const notes = await printer.uploadFile(...h2c, await artifact(t, "notes", "notes.txt"), "notes.txt", false);
+  assert.match(notes.remotePath, /^\/checked-[a-f0-9-]+-notes\.txt$/, "an H2C serial alone selects the root for a file without a model");
+  const explicit = await printer.uploadFile(...h2c, file, "cache/job.gcode", false, "h2c");
+  assert.match(explicit.remotePath, /^cache\/checked-[a-f0-9-]+-job\.gcode$/, "an explicit directory is kept");
+  const native = [];
+  const viaNative = await printer.uploadFile(...h2c, file, "job.gcode", false, "h2c", async (_snapshot, destination) => { native.push(destination); });
+  assert.match(viaNative.remotePath, /^cache\/checked-[a-f0-9-]+-job\.gcode$/, "the native uploader's destination is unchanged");
+  assert.deepEqual(native, [viaNative.remotePath]);
+  const other = capturedUpload();
+  const p1s = await other.printer.uploadFile(...credentials, await artifact(t), "job.gcode", false, "p1s");
+  assert.match(p1s.remotePath, /^cache\/checked-[a-f0-9-]+-job\.gcode$/, "P1S keeps cache/");
+  const x2d = await other.printer.uploadFile("127.0.0.1", "20PTESTUPLOAD", "DUMMY", await artifact(t, "notes", "notes.txt"), "notes.txt", false, "x2d");
+  assert.match(x2d.remotePath, /^cache\/checked-[a-f0-9-]+-notes\.txt$/, "X2D keeps cache/");
+});
+
+test("start_print_job reads /<name> from the FTP root on H2-series printers and a bare name from cache/", async () => {
+  const printer = new BambuImplementation(async () => true);
+  const downloads = [];
+  printer.ftpDownload = async (_host, _token, remote) => { downloads.push(remote); throw new Error("stop after download"); };
+  for (const [serial, model, name] of [["31BTESTSTART", "h2c", "/job.gcode"], ["31BTESTSTART", "h2c", "job.gcode"],
+    ["01PTESTSTART", "p1s", "/job.gcode"]]) {
+    await assert.rejects(printer.startJob("127.0.0.1", serial, "DUMMY", name, model), /stop after download/);
+  }
+  assert.deepEqual(downloads, ["job.gcode", "cache/job.gcode", "cache/job.gcode"]);
+  for (const [serial, model] of [["32XTESTSTART", "h3c"], ["32XTESTSTART", "p1s"], ["01PTESTSTART", "h3c"]]) {
+    await assert.rejects(printer.startJob("127.0.0.1", serial, "DUMMY", "/job.gcode", model), /H3C requires a matching sliced 3MF/);
+  }
+  assert.equal(downloads.length, 3, "H3C remote G-code start refuses before downloading over FTPS");
+});
+
+function fakeFtp(t, entries, listError, { listByPath, uploadErrors = [], sendError } = {}) {
   const events = [];
+  let uploadAttempt = 0;
   t.mock.method(FTPClient.prototype, "access", async options => { events.push({ action: "access", options }); });
   t.mock.method(FTPClient.prototype, "list", async remote => {
     events.push({ action: "list", remote });
+    if (listByPath && Object.hasOwn(listByPath, remote)) {
+      const value = listByPath[remote];
+      if (value instanceof Error) throw value;
+      return value;
+    }
     if (listError) throw listError;
     return entries;
   });
+  t.mock.method(FTPClient.prototype, "send", async command => {
+    events.push({ action: "send", command });
+    if (sendError) throw sendError;
+    return { code: 257, message: "257 created" };
+  });
+  t.mock.method(FTPClient.prototype, "ensureDir", async () => {
+    assert.fail("ftpUpload must not use CWD-mutating ensureDir");
+  });
   t.mock.method(FTPClient.prototype, "uploadFrom", async (stream, remote) => {
+    const attempt = uploadAttempt++;
+    const err = uploadErrors[attempt];
+    if (err) {
+      events.push({ action: "upload-error", remote, code: err.code });
+      throw err;
+    }
     const chunks = [];
     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
     events.push({ action: "upload", remote, bytes: Buffer.concat(chunks) });
@@ -165,6 +229,111 @@ function fakeFtp(t, entries, listError) {
   printer.waitForTlsSession = async () => {};
   return { printer, events };
 }
+
+test("FTP creates missing /cache with absolute MKD and retries once after a 553 on a freshly formatted drive", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "timelapse", isDirectory: true }] },
+    uploadErrors: [refusal],
+  });
+  await printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode");
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list", "send", "upload"]);
+  assert.equal(events[1].remote, "/cache");
+  assert.equal(events[3].remote, "/");
+  assert.equal(events[4].command, "MKD /cache");
+  assert.equal(events[5].remote, "/cache/checked-new.gcode");
+  assert.deepEqual(events[5].bytes, await fs.readFile(file));
+});
+
+test("FTP creates missing /cache when LIST /cache fails with 550 and root confirms cache is absent", async t => {
+  const file = await artifact(t);
+  const missing = Object.assign(new Error("550 Failed to open directory."), { code: 550 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": missing, "/": [{ name: "timelapse", isDirectory: true }] },
+  });
+  await printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode");
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "list", "send", "upload"]);
+  assert.equal(events[3].command, "MKD /cache");
+  assert.equal(events[4].remote, "/cache/checked-new.gcode");
+});
+
+test("FTP fails closed when LIST /cache returns 550 while /cache exists in root", async t => {
+  const file = await artifact(t);
+  const denied = Object.assign(new Error("550 Permission denied."), { code: 550 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": denied, "/": [{ name: "cache", isDirectory: true }] },
+  });
+  await assert.rejects(printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode"), error => error === denied);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "list"]);
+});
+
+test("FTP does not issue MKD or retry when 553 occurs with /cache already present", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "cache", isDirectory: true }] },
+    uploadErrors: [refusal],
+  });
+  await assert.rejects(printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode"), error => error === refusal);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list"]);
+});
+
+test("FTP reports missing cache/ and failed MKD while preserving code 553 when storage refuses writes", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { name: "FTPError", code: 553 });
+  const mkdRefusal = Object.assign(new Error("550 Create directory operation failed."), { code: 550 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "timelapse", isDirectory: true }] },
+    uploadErrors: [refusal],
+    sendError: mkdRefusal,
+  });
+  const error = await printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode")
+    .then(() => assert.fail("expected upload refusal"), err => err);
+  assert.equal(error.code, 553);
+  assert.equal(error.name, "FTPError");
+  assert.equal(error.cause, refusal);
+  assert.match(error.message, /^553 Could not create file\./);
+  assert.match(error.message, /no cache\/ folder and refused to create it/i);
+  assert.match(error.message, /restart the printer/i);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list", "send"]);
+});
+
+test("FTP treats uppercase CACHE directory on FAT/exFAT as existing without issuing MKD", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "CACHE", isDirectory: true }] },
+    uploadErrors: [refusal],
+  });
+  await assert.rejects(printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode"), error => error === refusal);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list"]);
+});
+
+test("FTP reports a regular file named cache blocking /cache creation without issuing MKD", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "cache", isDirectory: false, isSymbolicLink: false }] },
+    uploadErrors: [refusal],
+  });
+  const error = await printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode")
+    .then(() => assert.fail("expected upload refusal"), err => err);
+  assert.equal(error.code, 553);
+  assert.match(error.message, /file named cache at the root/i);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list"]);
+});
+
+test("FTP does not create arbitrary non-cache directories on 553", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/custom": [], "/": [] },
+    uploadErrors: [refusal],
+  });
+  await assert.rejects(printer.ftpUpload(credentials[0], credentials[2], file, "/custom/checked-new.gcode"), error => error === refusal);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error"]);
+});
 
 test("FTP refuses an existing destination without issuing STOR", async t => {
   const file = await artifact(t);

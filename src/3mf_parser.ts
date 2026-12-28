@@ -1,7 +1,21 @@
-import JSZip from 'jszip';
-import { parseStringPromise } from 'xml2js';
+import type JSZip from 'jszip';
 import { ThreeMFData, BambuSlicerConfig, ThreeMFMetadata, ThreeMFObject, ThreeMFBuildItem, AMSFilamentMapping, CollarCharmAnalysis, CollarCharmRole, ThreeMFAmsRequirements, ThreeMFPlateObjects } from './types.js';
 import * as fs from 'fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
+import * as path from 'node:path';
+import { inspectSafe3mfFile } from './safety/archive.js';
+
+let cachedJSZip: typeof JSZip | undefined;
+async function loadJSZip(): Promise<typeof JSZip> {
+    if (!cachedJSZip) cachedJSZip = (await import('jszip')).default;
+    return cachedJSZip;
+}
+let cachedParseStringPromise: typeof import('xml2js')['parseStringPromise'] | undefined;
+async function loadParseStringPromise() {
+    if (!cachedParseStringPromise) cachedParseStringPromise = (await import('xml2js')).parseStringPromise;
+    return cachedParseStringPromise;
+}
 
 // Parses Bambu Studio's JSON config data
 function parseBambuJSONConfig(jsonData: any): Partial<BambuSlicerConfig> {
@@ -70,14 +84,24 @@ function parseBambuJSONConfig(jsonData: any): Partial<BambuSlicerConfig> {
     return config;
 }
 
+/** The files a 3MF's slicer settings are read from, first found wins. */
+const SLICER_SETTINGS_FILES = [
+    'Metadata/project_settings.config',
+    'Metadata/Slic3r_PE.config',
+    'Metadata/model_settings.config',
+    'Metadata/slice_info.config'
+];
+
+/** Whether a 3MF carries a slicer settings file at all (readable or not). */
+export async function hasSlicerSettingsFile(filePath: string): Promise<boolean> {
+    const JSZip = await loadJSZip();
+    const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+    return SLICER_SETTINGS_FILES.some(name => zip.file(name));
+}
+
 async function parseBambuConfig(zip: JSZip): Promise<Partial<BambuSlicerConfig>> {
     // Look for common Bambu config file names
-    const potentialFiles = [
-        'Metadata/project_settings.config',
-        'Metadata/Slic3r_PE.config',
-        'Metadata/model_settings.config',
-        'Metadata/slice_info.config'
-    ];
+    const potentialFiles = SLICER_SETTINGS_FILES;
     let configFile = null;
     let configContent = '';
 
@@ -141,6 +165,7 @@ async function parse3DModelConfig(zip: JSZip): Promise<{ metadata: ThreeMFMetada
 
     const modelContent = await modelFile.async('string');
     try {
+        const parseStringPromise = await loadParseStringPromise();
         const parsedXml = await parseStringPromise(modelContent, {
             explicitArray: false, 
             mergeAttrs: true,
@@ -201,6 +226,7 @@ export async function parse3MF(filePath: string): Promise<ThreeMFData> {
     console.error(`Parsing 3MF file: ${filePath}`);
     try {
         const data = await fs.readFile(filePath);
+        const JSZip = await loadJSZip();
         const zip = await JSZip.loadAsync(data);
 
         // List files for debugging
@@ -227,25 +253,65 @@ export async function parse3MF(filePath: string): Promise<ThreeMFData> {
     }
 }
 
+/** Whether a 3MF carries its own Bambu Studio/Orca process (a designer's project, not a bare mesh archive). */
+export async function hasBambuProjectSettings(filePath: string): Promise<boolean> {
+    try {
+        const JSZip = await loadJSZip();
+        const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+        const settings = zip.file('Metadata/project_settings.config');
+        if (!settings) return false;
+        const parsed = JSON.parse(await settings.async('string'));
+        return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.layer_height !== undefined;
+    } catch {
+        return false;
+    }
+}
+
+const extractionScope = new AsyncLocalStorage<string[]>();
+
+/** Runs one operation; the directory of every settings file extracted during it is removed when it settles. */
+export async function withExtractedSettingsCleanup<T>(operation: () => Promise<T>): Promise<T> {
+    const dirs: string[] = [];
+    try {
+        return await extractionScope.run(dirs, operation);
+    } finally {
+        await Promise.all(dirs.map(dir => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)));
+    }
+}
+
+/**
+ * Writes a 3MF's slicer settings to a file of their own and returns its path. Each extraction gets its own directory,
+ * removed when the surrounding withExtractedSettingsCleanup operation settles. `keep` is for a path handed back to the
+ * caller: it is named by content, so repeat calls reuse one file, and written whole before it is renamed into place.
+ */
 export async function extractBambuTemplateSettings(
     filePath: string,
-    outputDir: string
+    outputDir: string,
+    options: { keep?: boolean } = {}
 ): Promise<string> {
     const data = await fs.readFile(filePath);
+    const JSZip = await loadJSZip();
     const zip = await JSZip.loadAsync(data);
-    const potentialFiles = [
-        'Metadata/project_settings.config',
-        'Metadata/Slic3r_PE.config',
-        'Metadata/model_settings.config',
-        'Metadata/slice_info.config'
-    ];
+    const potentialFiles = SLICER_SETTINGS_FILES;
 
     for (const name of potentialFiles) {
         const file = zip.file(name);
         if (!file) continue;
 
         const content = await file.async('string');
-        const outputPath = `${outputDir}/${name.replace(/\//g, '_')}`;
+        if (options.keep) {
+            const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
+            const outputPath = path.join(outputDir, `${digest}_${name.replace(/\//g, '_')}`);
+            const partial = `${outputPath}.${randomUUID()}.partial`;
+            await fs.writeFile(partial, content, 'utf8');
+            await fs.rename(partial, outputPath);
+            return outputPath;
+        }
+        // Its own directory for every extraction, so two slices at once (of different projects or the same one)
+        // never share, overwrite or half-read one settings file.
+        const dir = await fs.mkdtemp(path.join(outputDir, 'slicer-settings-'));
+        extractionScope.getStore()?.push(dir);
+        const outputPath = path.join(dir, name.replace(/\//g, '_'));
         await fs.writeFile(outputPath, content, 'utf8');
         return outputPath;
     }
@@ -274,6 +340,7 @@ export async function analyzeCollarCharm3MF(
     plateIndex: number = 0
 ): Promise<CollarCharmAnalysis> {
     const data = await fs.readFile(filePath);
+    const JSZip = await loadJSZip();
     const zip = await JSZip.loadAsync(data);
     const plateName = `Metadata/plate_${plateIndex + 1}.json`;
     const plateFile = zip.file(plateName);
@@ -372,6 +439,7 @@ export async function analyze3MFAmsRequirements(
     plateIndex: number = 0
 ): Promise<ThreeMFAmsRequirements> {
     const data = await fs.readFile(filePath);
+    const JSZip = await loadJSZip();
     const zip = await JSZip.loadAsync(data);
     const plateNumber = plateIndex + 1;
     const plateName = `Metadata/plate_${plateNumber}.json`;
@@ -395,6 +463,7 @@ export async function analyze3MFAmsRequirements(
 
     if (sliceInfo) {
         try {
+            const parseStringPromise = await loadParseStringPromise();
             const parsed = await parseStringPromise(await sliceInfo.async('string'), {
                 explicitArray: false,
                 mergeAttrs: true,
@@ -449,73 +518,68 @@ export async function analyze3MFAmsRequirements(
     };
 }
 
+/**
+ * The objects of one sliced plate that the printer can skip, as Bambu Studio lists them in its skip dialog
+ * (02.08.02.61 slic3r/GUI/PartSkipDialog.cpp:734-741, SkipPartCanvas.cpp:690-730): one entry per instance
+ * from Metadata/slice_info.config's plate whose `index` matches (written per instance at bbs_3mf.cpp:8718-8750),
+ * with its identify_id. plate_N.json's bbox_objects are not paired by position: their `id` is an internal
+ * object id the printer doesn't know (BambuStudio.cpp:7374-7382), and copies share a name. The wipe tower
+ * is never a slice_info object.
+ */
 export async function analyze3MFPlateObjects(
     filePath: string,
     plateIndex: number = 0
 ): Promise<ThreeMFPlateObjects> {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
-    const plateName = `Metadata/plate_${plateIndex + 1}.json`;
-    const plateFile = zip.file(plateName);
-
-    if (!plateFile) {
-        throw new Error(`3MF is missing ${plateName}; cannot list plate objects.`);
+    // Bounded, with colliding or inconsistent entry names refused, as the other 3MF reads here.
+    const { archive } = await inspectSafe3mfFile(filePath);
+    const plateNumber = plateIndex + 1;
+    const sliceInfoBytes = await archive.read('Metadata/slice_info.config');
+    if (!sliceInfoBytes) {
+        throw new Error('This 3MF has no Metadata/slice_info.config, so it was not sliced by Bambu Studio or OrcaSlicer and has no skip-object ids. Slice it first.');
     }
+    const parseStringPromise = await loadParseStringPromise();
+    const parsed = await parseStringPromise(sliceInfoBytes.toString('utf8'), { explicitArray: true });
+    const plates: any[] = parsed?.config?.plate ?? [];
+    const selected = plates.find(plate => (plate?.metadata ?? [])
+        .some((item: any) => item?.$?.key === 'index' && Number(item?.$?.value) === plateNumber));
+    if (!selected) {
+        throw new Error(`Plate ${plateNumber} was not sliced in this 3MF, so it has no skip-object ids.`);
+    }
+    const labelObjectEnabled = (selected.metadata ?? [])
+        .some((item: any) => item?.$?.key === 'label_object_enabled' && item?.$?.value === 'true');
+    const instances = (selected.object ?? []).flatMap((object: any) => {
+        const id = Number(object?.$?.identify_id);
+        if (!Number.isSafeInteger(id) || id <= 0) return [];
+        return [{ id, name: typeof object.$.name === 'string' ? object.$.name : `object_${id}`, skipped: object.$.skipped === 'true' }];
+    });
 
-    const plateJson = JSON.parse(await plateFile.async('string'));
-    const bboxObjects = Array.isArray(plateJson?.bbox_objects) ? plateJson.bbox_objects : [];
-    const sliceInfoObjects: Array<{ id: number; name: string | null }> = [];
-    const sliceInfo = zip.file('Metadata/slice_info.config');
-
-    if (sliceInfo) {
+    // First-layer area and box, attached by name only where one instance and one box carry it.
+    const boxes = new Map<string, any[]>();
+    const plateFileBytes = await archive.read(`Metadata/plate_${plateNumber}.json`);
+    if (plateFileBytes) {
         try {
-            const parsed = await parseStringPromise(await sliceInfo.async('string'), {
-                explicitArray: false,
-                mergeAttrs: true,
-            });
-            const plateNodes = parsed?.config?.plate
-                ? Array.isArray(parsed.config.plate) ? parsed.config.plate : [parsed.config.plate]
-                : [];
-            const plateNumber = plateIndex + 1;
-            const selectedPlate =
-                plateNodes.find((plate: any) => {
-                    const metadata = Array.isArray(plate?.metadata)
-                        ? plate.metadata
-                        : plate?.metadata
-                            ? [plate.metadata]
-                            : [];
-                    return metadata.some((item: any) => item?.key === 'index' && Number(item?.value) === plateNumber);
-                }) || plateNodes[plateIndex] || plateNodes[0];
-            const objectNodes = selectedPlate?.object
-                ? Array.isArray(selectedPlate.object) ? selectedPlate.object : [selectedPlate.object]
-                : [];
-            for (const object of objectNodes) {
-                const id = Number.parseInt(String(object?.identify_id ?? ''), 10);
-                if (!Number.isInteger(id)) continue;
-                sliceInfoObjects.push({
-                    id,
-                    name: typeof object?.name === 'string' ? object.name : null,
-                });
+            const plateJson = JSON.parse(plateFileBytes.toString('utf8'));
+            for (const box of Array.isArray(plateJson?.bbox_objects) ? plateJson.bbox_objects : []) {
+                if (typeof box?.name !== 'string' || box.name === 'wipe_tower') continue;
+                boxes.set(box.name, [...(boxes.get(box.name) ?? []), box]);
             }
         } catch {
-            // Fall back to bbox IDs for older or malformed 3MFs.
+            // The ids above still stand without the boxes.
         }
     }
+    const nameCount = new Map<string, number>();
+    for (const instance of instances) nameCount.set(instance.name, (nameCount.get(instance.name) ?? 0) + 1);
 
     return {
         plateIndex,
-        objects: bboxObjects
-            .map((object: any, index: number) => {
-                const sliceObject = sliceInfoObjects[index];
-                const id = sliceObject?.id ?? Number(object?.id);
-                if (!Number.isInteger(id)) return null;
-                return {
-                    id,
-                    name: sliceObject?.name || (typeof object?.name === 'string' ? object.name : `object_${id}`),
-                    area: Number.isFinite(Number(object?.area)) ? Number(object.area) : null,
-                    bbox: object?.bbox ?? null,
-                };
-            })
-            .filter((object: unknown): object is NonNullable<typeof object> => object !== null),
+        labelObjectEnabled,
+        objects: instances.map((instance: { id: number; name: string; skipped: boolean }) => {
+            const box = nameCount.get(instance.name) === 1 && boxes.get(instance.name)?.length === 1 ? boxes.get(instance.name)![0] : undefined;
+            return {
+                ...instance,
+                area: box && Number.isFinite(Number(box.area)) ? Number(box.area) : null,
+                bbox: box?.bbox ?? null,
+            };
+        }),
     };
 }

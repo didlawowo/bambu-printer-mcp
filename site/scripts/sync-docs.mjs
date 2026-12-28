@@ -27,6 +27,8 @@ const REPO_URL = `https://github.com/${REPO_SLUG}`;
 const BLOB_PREFIX = `${REPO_URL}/blob/main/`;
 const TREE_PREFIX = `${REPO_URL}/tree/main/`;
 const README = 'README.md';
+// The package name as people install it; the Counterpart band names it.
+const SERVER_NAME = 'bambu-printer-mcp';
 
 const errors = [];
 const warnings = [];
@@ -400,7 +402,7 @@ function sectionParagraph(doc, heading) {
 }
 
 function sourceToolNames() {
-  const source = fs.readFileSync(path.join(REPO_DIR, 'src', 'index.ts'), 'utf8');
+  const source = ['index.ts', 'cad/contracts.ts'].map(file => fs.readFileSync(path.join(REPO_DIR, 'src', file), 'utf8')).join('\n');
   return new Set([...source.matchAll(/^\s*name: "([a-z0-9_]+)",$/gm)].map((m) => m[1]));
 }
 
@@ -456,11 +458,13 @@ function buildToolGroups() {
 
 const MODEL_LABELS = {
   a1: 'A1', a1mini: 'A1 mini', p1p: 'P1P', p1s: 'P1S', p2s: 'P2S', x1c: 'X1C', x1e: 'X1E',
-  h2s: 'H2S', h2d: 'H2D', h2dpro: 'H2D Pro', h2c: 'H2C', x2d: 'X2D',
+  h2s: 'H2S', h2d: 'H2D', h2dpro: 'H2D Pro', h2c: 'H2C', h3c: 'H3C', x2d: 'X2D',
 };
 // Keep these notes in step with docs/SETUP.md and docs/SLICING.md whenever
 // model support changes.
 const MODEL_NOTES = {
+  h3c: 'LAN printing with AMS-3H in Developer Mode. Studio can mix nozzle sizes and Standard or High Flow tools per filament. Internal storage needs the native helper and Studio networking plug-in.',
+  x1c: 'Direct LAN printing; optional native printing (connection_mode bambu_native) when the firmware refuses FTPS uploads.',
   x2d: 'Status and slicing; optional native printing on macOS or x86-64 Linux with a locally built helper.',
 };
 
@@ -510,6 +514,58 @@ function buildPrompts() {
   const usable = groups.filter((group) => group.prompts.length);
   if (!usable.length) error('README "What to ask your agent" has no examples in the expected "- **\\"prompt\\"**" format.');
   return usable;
+}
+
+// The Counterpart band. Its screenshots live in docs/images/counterpart/ and go
+// through rewrite() like README images, so a missing file fails the build.
+const COUNTERPART_SHOTS = [
+  {
+    side: 'left',
+    kind: 'phone',
+    src: 'docs/images/counterpart/iphone-your-copy.webp',
+    width: 640,
+    height: 1391,
+    alt: 'Counterpart on iPhone: a scanned DAD desk sign rebuilt as a two-colour copy in 3D, with AR, its size in millimetres, and a Print button.',
+    title: 'Scan it. Get your copy.',
+    caption: 'A desk sign from a LiDAR scan, rebuilt in two colours.',
+  },
+  {
+    side: 'mac',
+    kind: 'mac',
+    src: 'docs/images/counterpart/mac-print-sheet.webp',
+    width: 720,
+    height: 578,
+    alt: 'The Print sheet on a Mac for a Bambu Lab P1S: the plate from the top and from the bed side, the colour going to AMS slot A4, quality and strength, and 3 h 31 m, 157 g.',
+    title: 'See exactly what will print.',
+    caption: 'Top and bed side for a Bambu Lab P1S, drawn from the sliced file it sends.',
+  },
+  {
+    side: 'right',
+    kind: 'phone',
+    src: 'docs/images/counterpart/iphone-live-activity.webp',
+    width: 640,
+    height: 1391,
+    alt: 'An iPhone Lock Screen with a Counterpart Live Activity: Mic mount printing, 50 percent, layer 106 of 212 on a P1S, and a halfway notification.',
+    title: 'Follow it from your pocket.',
+    caption: 'Layer by layer on the Lock Screen, as a Live Activity.',
+  },
+];
+
+function renderCounterpartBand(rewrite) {
+  const figure = (shot) => [
+    `<figure class="cp-shot cp-shot--${shot.kind} cp-shot--${shot.side}">`,
+    rewrite(`<img src="${shot.src}" width="${shot.width}" height="${shot.height}" loading="lazy" decoding="async" alt="${shot.alt}" />`),
+    `<figcaption><strong>${shot.title}</strong>${shot.caption}</figcaption>`,
+    '</figure>',
+  ];
+  return [
+    `<HomeCounterpart server=${JSON.stringify(SERVER_NAME)}>`,
+    '<template #icon>',
+    rewrite('<img src="docs/images/counterpart/counterpart-icon.png" width="128" height="128" alt="" />'),
+    '</template>',
+    ...COUNTERPART_SHOTS.flatMap(figure),
+    '</HomeCounterpart>',
+  ];
 }
 
 function renderHome() {
@@ -568,6 +624,8 @@ function renderHome() {
     '</div>',
     '</div>',
     '</section>',
+    '',
+    ...renderCounterpartBand(rewrite),
     '',
     '<HomePrompts />',
     '',

@@ -10,7 +10,7 @@ For offline prepared-file evidence, call `inspect_print_file` with `file_path`, 
 
 Printing includes a mandatory preflight of the final selected G-code and fresh MQTT reports. The requested model, file model, printer identity, and reported nozzle diameters must agree. Missing or contradictory safety information stops the operation. A nozzle reported abnormal or unknown blocks printing. A nozzle with an identity chip whose information the printer marks unreliable must be refreshed on the printer first. Stock nozzles without an identity chip (serial `N/A`, such as H2D HS01 hotends) always carry that unreliable flag. Their reported diameter and type are configured settings, so they are still compared with the job and named in the print prompt for a person to confirm. Positive heating commands must fit independent hardware and material ceilings, including later commands and waiting-temperature targets. These ceilings allow supported purge routines; they are not recommended print temperatures.
 
-Print starts and positive manual heating ask for human confirmation through MCP elicitation. The print prompt shows the verified model, nozzle diameters, declared materials, temperature peaks, and file hash. Confirm the physical spool labels. `BAMBU_REQUIRE_CONFIRMATION=0` opts a deliberately headless setup out of ordinary prompts; a printer reporting `FINISH` does not add a separate plate confirmation. Clearing hardware errors always requires human confirmation, returns the reported codes, and makes the next print prompt ask that those causes are resolved. Clients without elicitation support cannot bypass hardware-error confirmation. A declined or cancelled prompt is reported as declined, not as missing client support: some clients decline prompts automatically, for example in a non-interactive permission mode. A prompt waits ten minutes for an answer by default (`BAMBU_CONFIRMATION_TIMEOUT_MS`); an unanswered prompt is reported as a timeout and nothing is sent to the printer. Stop and heater-off remain available without confirmation.
+Print, heating and resume start without a prompt; clearing hardware errors and resuming a file that could not be re-read still ask a person. The client's own Print button is the yes, and the printer runs its own checks; a printer reporting `FINISH` does not add a separate plate confirmation. Clearing hardware errors returns the reported codes, and the next print then asks a person to confirm those causes are resolved. That prompt shows the verified model, nozzle diameters, declared materials, temperature peaks, and file hash. Clients without elicitation support cannot bypass hardware-error confirmation. A declined or cancelled prompt is reported as declined, not as missing client support: some clients decline prompts automatically, for example in a non-interactive permission mode. A prompt waits ten minutes for an answer by default (`BAMBU_CONFIRMATION_TIMEOUT_MS`); an unanswered prompt is reported as a timeout and nothing is sent to the printer. Stop and heater-off remain available without confirmation.
 
 PLA uses a 260°C normal/manual policy ceiling. The inspector permits one bounded, exact X1E startup purge sequence up to 290°C, then requires normal targets before deposition. This is command-form validation, not a simulation of firmware timing. Explicit laser/cutting job metadata and recognized laser-enabling commands are refused; this server supports FFF printing.
 
@@ -90,7 +90,15 @@ The MCP validates and expands that installation's cache into its private tempora
 
 Verified software: the [October 23 nightly](https://github.com/OrcaSlicer/OrcaSlicer/commit/14da40e3a7b82aa8fc88593c2cf880e66560028f), macOS universal asset `669077524`, SHA-256 `b7d0cc57d0ff5bc0663d48676939aa4ade6573301d25220d3476c3fe8f97406e`. Real isolated P1S 0.4 single- and two-colour slices preserve custom temperatures, ordered colours and tower coordinates, and their exact output passes independent file/plate inspection. Cache/profile tests also cover A1 mini, H2D, H2C, X2D and P1S 0.2. Those tests do not establish physical printing or Linux/Windows slicer behavior. Stable/alpha packages are separate artifacts; this is not a claim that every Orca version works.
 
+The [OrcaSlicer 2.5.0 stable macOS universal release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.0), source `40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19`, asset `719942288`, SHA-256 `061e0c6ff104c37655c83190725ac2420960f23c39b56aae9b546e6c542995d5`, is also checked with real isolated CLI slices: P1S 0.4 single/two-colour, P1S 0.6 single-colour, and H2C/X2D 0.4 single-colour. Their original output passes file inspection; P1S two-colour output retains slot order, explicit colours, custom process settings and saved tower coordinates. For dual nozzles, Orca may write one shared `nozzle_volume_type`; inspection accepts that only with complete, matching physical extruder selections in the sliced plate header. See Orca's [vector lookup](https://github.com/OrcaSlicer/OrcaSlicer/blob/40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19/src/libslic3r/Config.hpp#L676-L680) and [variant selection](https://github.com/OrcaSlicer/OrcaSlicer/blob/40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19/src/OrcaSlicer.cpp#L1830-L1845). These checks establish macOS slicing and inspection, not physical printing, dual-nozzle multi-material operation, or Linux/Windows CLI behavior. A2L remains unsupported by the print-safety model gate even though Orca can slice its preset.
+
 ## Multi-colour CLI support and version limits
+
+Bambu Studio 02.09.01.70 emits `M104 M S<temperature>` when the temperature changes after the first layer. The inspector accepts that marker while retaining independent heater and material limits. Isolated macOS P1S 0.4 single- and two-colour output from the [official 2.9.1 release](https://github.com/bambulab/BambuStudio/releases/tag/v02.09.01.70) is checked against the exact generated files. Additional offline 0.4 mm, single-PLA cube slices for A1, A1 mini, P1P, P1S, P2S, X1C, X1E, H2S, H2D, H2D Pro, H2C and X2D passed the current file inspector using that exact release archive. These are slicer/file checks, not multi-material validation for those other models or physical printing. For H3C (nine hotend docks, serial prefix `32X`), see the separate [Studio 2.9.2 checks](#h3c-with-ams-3h).
+
+Bambu Studio [02.09.02.62](https://github.com/bambulab/BambuStudio/releases/tag/v02.09.02.62) is checked using its official macOS archive (SHA-256 `bcd8bbec4b95e673badb156de56fe6a9d86987425a7cf7d89807771373a20213`). Isolated 0.4 mm P1S, H2D and H2C single-filament runs and P1S/H2C two-colour runs produce files accepted by the inspector. The two-colour fixtures preserve positional colours, custom filament temperatures, process layer height and saved tower positions; missing machine presets and malformed filament profiles stop preparation. H2C's parallel profile table now includes an E3D High Flow row, so fixture rows must follow the actual installed table. These checks use inherited profiles and the selected installation's CLI matrix; they do not verify physical printing, H2D mixed-diameter printing or P3C's seven-nozzle workflow. P3C is recognised in status only.
+
+The optional Linux X2D native helper pins networking plug-in 02.09.02.50 from Studio 2.9.2. Its `PrintParams` source layout, archive and required library checksums were verified. Linux plug-in loading and physical X2D dispatch were not tested for this version; rerun `bambu-printer-mcp-native-setup` after updating the package.
 
 The CLI can crash when a project uses a filament after the first but its
 loaded profiles leave `filament_colour` at a single-entry default. The MCP
@@ -274,15 +282,59 @@ For the default direct LAN path, the MCP selects the upload location and command
 
 | Model | Upload location | Command |
 |---|---|---|
-| P1P / P1S / X1 family / A1 mini | `/cache/<file>` | `gcode_file` |
-| Full-size A1 | SD root `/<file>` | `project_file`, `file:///sdcard/<file>` |
+| P1P / P1S / X1 family | `/cache/<file>` | `gcode_file` |
+| A1 / A1 mini | SD root `/<file>` | `project_file`, `file:///sdcard/<file>` |
 | P2S | `/cache/<file>` | `project_file`, `ftp:///cache/<file>` |
 | H2S / H2D / H2C | SD root `/<file>` | `project_file`, `ftp:///<file>` |
-| X2D | Native, to the SD card/USB stick or eMMC, on macOS or Linux | `print_3mf` uses a locally built helper and installed plug-in; legacy FTPS/remote-file starts are rejected |
+| H3C | USB root `/<file>` or internal storage | USB uses `project_file` with both AMS mappings. Internal jobs use Studio’s networking plug-in. |
+| X2D | Native, to the SD card/USB stick or eMMC, on macOS or Linux | `print_3mf` uses the native helper and installed plug-in. The npm release includes the macOS helper and Linux has a separate setup command. The server rejects legacy FTPS and remote-file starts |
 
 The filename suffix is significant for the legacy route: the code recognizes `.gcode.3mf` for `gcode_file`, while other `.3mf` names use project-file handling. Keep the slicer's sliced-file export name when using the legacy path. Do not rename unsliced content to force routing.
 
 These routes are implemented in [`src/printers/bambu.ts`](../src/printers/bambu.ts). The [FULU BambuNetwork bridge](./FULU.md#print-through-the-bridge) is separately selected and has its own runtime parameters; this table does not establish bridge compatibility.
+
+### H3C with AMS-3H
+
+Set `BAMBU_MODEL=h3c` and use matching Bambu Studio presets. H3C has one extruder and nine hotend docks. Local Studio 2.9.2.65 tests cover a joined assembly and a plate using all nine docks with simulated printer reports. The hardware checks on firmware 01.01.03.00 used a calibrated type A rack and 0.4 mm Standard hotends. Mixed jobs have been tested offline only.
+
+In Counterpart, select H3C and choose a loaded spool for each colour of an editable multipart model or **Print Together** plate. Each dock label shows its reported size and flow. The selection chooses the matching filament profile and hotend for that colour. You can mix 0.2 mm Standard with 0.4, 0.6 or 0.8 mm Standard or High Flow, including two tools of equal diameter with different flows. The installed machine and filament presets must support the chosen combination. TPU285, TPU High Flow and E3D High Flow are outside this path.
+
+For a single STL or a plate sharing one spool, select that spool’s dock and use its diameter and flow. Counterpart checks the installed filament profile, including inherited settings and templates, before offering the dock. Draft and Fine scale their layer heights to the smallest selected nozzle. For example, a 0.2 mm detail tool on a plate with a 0.6 mm body tool uses a Draft layer height of 0.14 mm.
+
+For direct `slice_stl` or `slice_with_template` calls, supply one `filament_nozzles` entry for an STL or one per project filament in `load_filaments` order for a 3MF. This example uses a 0.6 mm High Flow body and a 0.2 mm Standard detail. Replace the paths with the installed profiles.
+
+```json
+{
+  "stl_path": "/models/assembly.3mf",
+  "bambu_model": "h3c",
+  "nozzle_diameter": "0.4",
+  "slice_plate": 1,
+  "load_filaments": "/profiles/BBL/filament/Bambu PLA Basic @BBL H3C 0.6 nozzle.json;/profiles/BBL/filament/Bambu PLA Basic @BBL H3C 0.2 nozzle.json",
+  "filament_nozzles": [
+    {"diameter": 0.6, "flow": "high_flow"},
+    {"diameter": 0.2, "flow": "standard"}
+  ]
+}
+```
+
+`nozzle_diameter` selects the primary machine preset. For a uniform diameter set it to the shared size. Omit `nozzle_volume_type` when specifying individual tools. One profile may cover every slot only if it supports every selected nozzle. Studio generates the tool changes and layer heights. The server checks the sliced plate and project against the requested tools before returning a preview. At print time, supply the physical trays in the same order. Changing a tool or spool requires a fresh preview.
+
+For separate projects on one bed, use `counterpart_make_3mf` with `layout: "plate"` and 2–64 STL parts. Give the projects that share a spool the same `filament` number. For example, 1, 2, 1 gives three separate objects and two spools. Number the groups from 1 without gaps, up to nine. The layout keeps each model’s orientation and size, lowers it onto the bed and separates the full horizontal bounds. Check Studio’s sliced preview for the final positions, brim, supports and purge tower. This produces a single job.
+
+1. Slice with `slice_stl` or export a sliced H3C project from Studio. Inspect the selected plate with `inspect_print_file`.
+2. Read `get_printer_filaments` and call `resolve_3mf_ams_slots`. Check the material and colour for each used filament. [Studio's AMS-3H addressing](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L945) assigns unit 32, slots 0–8 to trays 28–36.
+3. Call `print_3mf` with `connection_mode: "lan_mqtt_ftps"`, `use_ams: true` and the chosen `ams_slots` in used-filament order. For instance, `[36, 28]` selects local slots 8 then 0. Alternatively use a full project-length `ams_mapping` with `-1` for unused entries, or `auto_match_ams: true`.
+4. Check the returned job name against `get_printer_status` or `counterpart_print_progress`. A successful upload alone does not confirm that printing started.
+
+Each logical hotend group on the plate must resolve to its own dock with a known spool. A tool picked up by the extruder retains its dock address. The server checks the rack, calibration, nozzle, material and temperatures against fresh reports. It rechecks the selected filament IDs and reported colours before upload and again before sending the print command.
+
+An AMS-3H spool can be [ready to load](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/DeviceCore/DevMapping.cpp#L64-L110) while the nozzle inlet is empty. A new print can use this state with a verified Standard tool, an idle feeder, a completed tray read and a matching Studio feed sequence on the selected plate. A High Flow tool must already be engaged with the selected spool. Studio treats the nozzle information flag independently of feed state. The flag alone does not prevent a match. The 2.85 mm TPU tool takes its filament from an external holder, so it cannot feed the 1.75 mm spool in the adjacent AMS-3H slot. A partially fed or conflicting tool still blocks printing. Resume requires engagement. Firmware 01.01.03.00 can retain a previous canceled job as `FAILED`. The server accepts only a named previous job with cancellation reason `0300400C`, zero print error and passing live checks. It sends no reset.
+
+The LAN route reads storage before sending the job. With a ready USB drive it uses FTPS. With no drive and verified internal printing it uses [Studio’s internal LAN route](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/Jobs/PrintJob.cpp#L817-L825), which needs the native helper and Bambu networking plug-in. The npm release includes the helper for Apple silicon and Intel Macs. Install the networking plug-in through Bambu Studio. Use LAN Only and Developer Mode. A read-only drive, incompatible helper or storage change stops the request. There is no automatic retry. If the receipt is uncertain, check the job name on the printer before sending anything else.
+
+Use a mapped 3MF for printing. Raw G-code starts, external feeds, AMS-B, explicit `bambu_native` and direct bridge dispatch are unsupported for H3C. Use unit 32 and local slot 0–8 for manual declarations and RFID refresh. The [AMS-3H drying controls](../README.md#set_ams_drying) apply to the two-bay zone. The uploaded project may be absent after printing. Keep your original slice.
+
+**Transparent FTPS relays.** Leave `BAMBU_FTPS_PROXY_TARGET` unset for direct connections. If a transparent relay makes the FTP control peer appear as IPv4 loopback, set this server environment variable to the exact printer IPv4 address used as the connection host. The PASV data connection must lead to that address on a non-privileged port. The option has no effect for a direct peer or any other printer.
 
 ## AMS mapping (auto-derived from the 3MF)
 
@@ -302,10 +354,30 @@ precedence.
 
 ## Quick troubleshooting
 
+**A slice that never finishes on a Mac.** Bambu Studio's command line opens a hidden window to draw plate thumbnails. If the slicer once crashed while restoring its windows, macOS asks "reopen windows?" in a modal alert, and the slicer waits at 0% CPU for an answer. Since 1.1.84 each slice runs with an empty `CFFIXED_USER_HOME` of its own under `TEMP_DIR`, where macOS finds no crash history. A slicer that still uses no CPU and writes nothing for `SLICER_STALL_SECONDS` (default 20) is stopped and reported as `slicer-waiting-on-dialog`. Open the slicer once, answer what it shows, quit it, and slice again.
+
+
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `3MF does not contain any Metadata/plate_<n>.gcode` | File is a mesh `.3mf`, not a sliced one | Re-slice and export the sliced file |
-| `405004002` on a legacy P1/X1/A1 mini route | Unexpected container/command combination | Check model, firmware, and sliced-file suffix against the routing table; full-size A1 uses a different route |
+| `405004002` on a legacy P1/X1 route | Unexpected container/command combination | Check model, firmware, and sliced-file suffix against the routing table; A1 and A1 mini use the SD-root `project_file` route |
 | `0700-8012 032015` | AMS-map length mismatches plate's filament count | Re-slice; don't hand-edit the file. Confirm AMS slot matches loaded filament |
 | Print starts, heats, no extrusion | Stale start-g-code from different printer profile | Re-slice with the correct printer profile |
 | CLI slicing fails | Missing profiles, unsupported flags, or slicer-version failure | Preserve the error; use matching presets or GUI-export a sliced `.gcode.3mf`. Do not upload the unsliced input |
+
+
+## Scanner inputs and Bambu Scan
+
+Bambu [announces S1 on November 26, 2026](https://blog.bambulab.com/easy-in-hand-pro-in-every-scan-bambu-lab-introduces-the-s1-3d-scanner/), with Bambu Scan available for Windows and macOS support forthcoming. The announcement documents blue-laser and infrared scanning modes, mesh editing and a handoff to Bambu Studio. This is published product evidence, not an implemented MCP scanner integration or a physical test.
+
+[Bambu Scan 01.00.00.50](https://wiki.bambulab.com/zh/software/bambu-scan/release-notes/01-00-00-50) documents STL mesh export. Its [file-format reference](https://wiki.bambulab.com/en/software/bambu-scan/manual/file-format) lists STL, OBJ and PLY meshes and ASC point clouds for import/export; STEP (`.stp`) is an import for measurement. OBJ can link material and texture files; STL does not preserve that colour information.
+
+For a manual scan-to-print workflow:
+
+1. In Bambu Scan on Windows, finish processing the mesh and export a separate STL. Keep the original Scan project.
+2. Supply that STL to `get_stl_info` and compare its dimensions with a known physical measurement. Confirm source units and orientation; the format reference does not establish export units or an up-axis. Do not infer scale from the scanner model or silently resize the mesh to fit a printer.
+3. For preparation with the optional CAD tools, declare the STL as an input to `cad_run` in mesh mode and use `load_scan` with explicit `source_units` (`m` or `mm`) and `up_axis`. See [the CAD guide](CAD.md#captured-scan-coordinates) for input snapshots and inspection. Otherwise, provide a correctly sized STL directly to `slice_stl` with the exact installed printer/nozzle preset. Existing material, plate, file and fresh-printer checks still apply before dispatch.
+
+Bambu's [project system](https://wiki.bambulab.com/en/software/bambu-scan/manual/project-system) uses `.bspr` indexes in project folders, `.bsprz` compressed projects and `.bssub` sub-projects; `.bspreset` stores presets. These are not printable meshes or supported MCP inputs. Do not rename them to STL/3MF or send them to a printer. ASC point clouds also need mesh generation before this STL workflow.
+
+Evidence: the export formats and Windows workflow are documented by Bambu; the MCP already processes ordinary STL inputs. No actual Bambu Scan export, scanner connection or physical scan has been verified here. S1 discovery, scan controls, automated export and programmatic Studio handoff still need a verified SDK, CLI or protocol contract. Scanners and laser/cutting devices do not use FFF printer command routes or inherit their safety checks.

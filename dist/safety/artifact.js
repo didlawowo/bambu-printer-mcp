@@ -9,9 +9,9 @@ const generations = new Map();
 export function cancelPendingPrinterOperations(_host, serial) {
     generations.set(serial, (generations.get(serial) ?? 0) + 1);
 }
-const retained = new Set();
+const ownedSnapshots = new Set();
 process.once("exit", () => {
-    for (const directory of retained) {
+    for (const directory of ownedSnapshots) {
         try {
             rmSync(directory, { recursive: true, force: true });
         }
@@ -36,9 +36,14 @@ export async function withPrinterOperation(_host, serial, operation) {
             operations.delete(key);
     }
 }
-/** Inspect and send a private copy, so changes to the user's source cannot change the job. */
-export async function withPrintSnapshot(source, operation) {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bambu-print-"));
+/**
+ * Inspect and send a private copy, so changes to the user's source cannot change the job. `root` is where the copy
+ * goes (the system temporary folder unless the bridge host needs it in a folder its container mounts).
+ */
+export async function withPrintSnapshot(source, operation, root = os.tmpdir()) {
+    const directory = await fs.mkdtemp(path.join(root, "bambu-print-"));
+    // Register before any operation can exit without unwinding its finally.
+    ownedSnapshots.add(directory);
     const snapshot = path.join(directory, path.basename(source));
     let retainUntilExit = false;
     try {
@@ -48,10 +53,10 @@ export async function withPrintSnapshot(source, operation) {
     }
     finally {
         // Native bridge APIs may return before their asynchronous upload completes.
-        if (retainUntilExit)
-            retained.add(directory);
-        else
+        if (!retainUntilExit) {
             await fs.rm(directory, { recursive: true, force: true });
+            ownedSnapshots.delete(directory);
+        }
     }
 }
 export function uniquePrintName(filename) {

@@ -73,12 +73,12 @@ export declare const BAMBU_NATIVE_CERTIFICATES: readonly ["slicer_base64.cer", "
  */
 export declare const BAMBU_NATIVE_PLUGIN_LIBRARIES: readonly ["libbambu_networking.so", "libBambuSource.so"];
 /**
- * The only Linux plug-in build whose PrintParams layout matches the helper
- * (Bambu Studio v02.08.02.61, network agent 02.08.02.54). The setup installs
+ * The pinned Linux plug-in build whose PrintParams layout matches the helper
+ * (Bambu Studio v02.09.02.62, network agent 02.09.02.50). The setup installs
  * exactly these files and the server refuses anything else.
  */
 export declare const BAMBU_NATIVE_PINNED_PLUGIN: Readonly<{
-    version: "02.08.02.54";
+    version: "02.09.02.50";
     sha256: Readonly<Record<"libbambu_networking.so" | "libBambuSource.so", string>>;
 }>;
 /** Layout shared by the Linux setup script, the server and the helper's environment. */
@@ -98,6 +98,16 @@ export declare function sha256File(file: string): string;
  * accepts, and its own install directory when that is not the default.
  */
 export declare function bambuNativeSetupCommand(version?: string, env?: NodeJS.ProcessEnv): string;
+/**
+ * Studio's own plug-in, settings folder and certificates on macOS; each has a setting that replaces it. Mirrors the
+ * defaults in native/bambu-native-print.cpp, including its preference for an installed Bambu Connect's plug-in.
+ */
+export declare function bambuNativeMacPaths(env?: NodeJS.ProcessEnv, isFile?: (file: string) => boolean): {
+    plugin: string;
+    configDir: string;
+    certDir: string;
+    certFile: string;
+};
 export declare function assertBambuNativeAvailable(): void;
 /**
  * True when X2D controls should use the native route. macOS keeps its

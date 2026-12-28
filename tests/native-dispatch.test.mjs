@@ -1,3 +1,4 @@
+import {trackedMkdtemp} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -5,7 +6,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { printWithBambuNative, sendCommandWithBambuNative } from "../dist/bambu-native.js";
+import { printWithBambuNative, sendCommandWithBambuNative, uploadWithBambuNative } from "../dist/bambu-native.js";
+import { PrinterRefusal } from "../dist/refusal.js";
+import { createFakeNativeHome, macNativeEnv } from "./fixtures/native-home.mjs";
 
 const options = { host: "127.0.0.1", serial: "20PDISPATCH", token: "DUMMY", filePath: "/tmp/dummy.3mf",
   projectName: "test", presetName: "test", plateIndex: 0, bedType: "textured_plate", useAMS: false };
@@ -17,8 +20,24 @@ const hazardousCommands = [
   { command: "clean_print_error", sequence_id: "1" },
 ];
 
-async function helper(t, { attempts = 1, ignoreTerm = false, noRequest = false, legacy = false, crash = false, printResult = 0 } = {}) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bambu-native-dispatch-"));
+/** Run this process as macOS with the given helper and placeholder Studio files, never the developer's own. */
+function useMacHelper(t, executable, directory) {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const env = { BAMBU_NATIVE_HELPER: executable, ...macNativeEnv(createFakeNativeHome(directory)) };
+  const previous = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  Object.assign(process.env, env);
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
+async function helper(t, { attempts = 1, ignoreTerm = false, noRequest = false, legacy = false, crash = false, printResult = 0, resultPrefix = "native_print" } = {}) {
+  const directory = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-dispatch-"));
   const events = path.join(directory, "events.jsonl");
   const executable = path.join(directory, "helper.mjs");
   await fs.writeFile(events, "");
@@ -42,20 +61,12 @@ if (['--print-authorized','--command-authorized'].includes(process.argv[2]) && !
     record({kind:'dispatched',attempt});
   }
 }
-console.log('native_print result='+${printResult});
+console.log(${JSON.stringify(resultPrefix)} + ' result='+${printResult});
 if (${crash}) process.kill(process.pid, 'SIGTERM');
 else process.exit(${printResult} === 0 ? 0 : 20);
 `, { mode: 0o755 });
-  const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const previous = process.env.BAMBU_NATIVE_HELPER;
-  Object.defineProperty(process, "platform", { value: "darwin" });
-  process.env.BAMBU_NATIVE_HELPER = executable;
-  t.after(async () => {
-    Object.defineProperty(process, "platform", platform);
-    if (previous === undefined) delete process.env.BAMBU_NATIVE_HELPER;
-    else process.env.BAMBU_NATIVE_HELPER = previous;
-    await fs.rm(directory, { recursive: true, force: true });
-  });
+  useMacHelper(t, executable, directory);
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
   return async () => (await fs.readFile(events, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
 }
 
@@ -165,7 +176,7 @@ for (const operation of ["print", "command"]) for (const emergency of [false, tr
 });
 
 test("compiled native operation requires renewed parent approval after certificate setup and retry", async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bambu-native-cpp-dispatch-"));
+  const directory = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-cpp-dispatch-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const driver = path.join(directory, "driver.cpp");
   const executable = path.join(directory, "helper");
@@ -216,15 +227,7 @@ int main(int argc, char **argv) {
   assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
   const file = path.join(directory, "test.3mf");
   await fs.writeFile(file, "stub plug-in never reads this fixture");
-  const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const previous = process.env.BAMBU_NATIVE_HELPER;
-  Object.defineProperty(process, "platform", { value: "darwin" });
-  process.env.BAMBU_NATIVE_HELPER = executable;
-  t.after(() => {
-    Object.defineProperty(process, "platform", platform);
-    if (previous === undefined) delete process.env.BAMBU_NATIVE_HELPER;
-    else process.env.BAMBU_NATIVE_HELPER = previous;
-  });
+  useMacHelper(t, executable, directory);
   let checks = 0;
   const updates = [];
   await assert.rejects(printWithBambuNative({ ...options, filePath: file }, line => updates.push(line), {
@@ -285,9 +288,26 @@ test('explicit native print rejection remains a failure', async t => {
   await helper(t, {printResult:-1});
   await assert.rejects(printWithBambuNative(options, undefined, {beforeDispatch:async()=>{}}), /failed.*20/);
 });
+test('native result=-26 throws structured printer-command-rejected refusal for print, upload, and control', async t => {
+  await helper(t, { printResult: -26, resultPrefix: "native_print" });
+  await assert.rejects(
+    printWithBambuNative(options, undefined, { beforeDispatch: async () => {} }),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message) && /LAN Only Mode and Developer Mode/.test(error.message) && /bambu_connect/.test(error.message)
+  );
+  await helper(t, { printResult: -26, resultPrefix: "native_upload" });
+  await assert.rejects(
+    uploadWithBambuNative(options),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message)
+  );
+  await helper(t, { printResult: -26, resultPrefix: "native_command" });
+  await assert.rejects(
+    sendCommandWithBambuNative(controlOptions({ command: "pause", sequence_id: "1" })),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message)
+  );
+});
 
 test("compiled native command exits cleanly even when plug-in teardown would crash at process exit", { skip: process.platform === "win32" }, async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bambu-native-exit-"));
+  const directory = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-exit-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const driver = path.join(directory, "driver.cpp");
   const executable = path.join(directory, "helper");

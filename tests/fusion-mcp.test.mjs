@@ -1,3 +1,4 @@
+import {trackedMkdtempSync} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -6,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FusionMcpBridge, defaultFusionSystem, fusionLaunchArguments } from "../dist/fusion-mcp-bridge.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,7 +59,7 @@ async function closedPort() {
 }
 
 async function start(t, mode = "normal", overrides = {}) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-fusion-test-"));
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-fusion-test-"));
   const logPath = path.join(directory, "peer.jsonl");
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -81,14 +82,15 @@ async function start(t, mode = "normal", overrides = {}) {
   return { client, tools, directory, logPath };
 }
 
-test("Fusion tools are listed with output schemas and the pinned faust command", async (t) => {
+test("Fusion proxy preserves polymorphic content while typed tools advertise output schemas", async (t) => {
   const { tools } = await start(t);
-  for (const name of ["fusion_mcp_status", "fusion_mcp_call", "fusion_mcp_new_design", "fusion_mcp_export"]) {
+  for (const name of ["fusion_mcp_status", "fusion_mcp_new_design", "fusion_mcp_export"]) {
     assert.equal(tools.find((tool) => tool.name === name)?.outputSchema?.type, "object", name);
   }
-  assert.equal(FUSION_MCP_PIN, "19b9f1e95192");
-  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", "git+https://github.com/faust-machines/fusion360-mcp-server@19b9f1e95192", "fusion360-mcp-server", "--mode", "socket"]);
-  assert.match(tools.find((tool) => tool.name === "fusion_mcp_status").description, /19b9f1e95192/);
+  assert.equal(tools.find((tool) => tool.name === "fusion_mcp_call").outputSchema, undefined);
+  assert.equal(FUSION_MCP_PIN, "86a3016a5a5b");
+  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", "git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b", "fusion360-mcp-server", "--mode", "socket"]);
+  assert.match(tools.find((tool) => tool.name === "fusion_mcp_status").description, /86a3016a5a5b/);
 });
 
 test("status without configuration reports it and starts nothing", async (t) => {
@@ -116,6 +118,38 @@ test("status is connected only when the add-in answers, and the child gets Fusio
   assert.equal(spawn.printerTokenPresent, false);
   assert.equal(spawn.fusionHost, "127.0.0.1");
   assert.equal(spawn.commandPresent, false, "the bridge's own command settings stay with the bridge");
+});
+
+test("activeDesign comes from the add-in's read-only get_design_type: true with a design, false on its NO_ACTIVE_DESIGN, else absent", async (t) => {
+  const port = await addin(t);
+  const status = async (mode) => {
+    const { client, logPath } = await start(t, mode, { FUSION_MCP_PORT: String(port) });
+    const result = (await client.callTool({ name: "fusion_mcp_status", arguments: {} })).structuredContent;
+    return { result, calls: events(logPath).filter((event) => event.event === "call").map((event) => event.name) };
+  };
+  const open = await status("normal");
+  assert.equal(open.result.connected, true);
+  assert.equal(open.result.activeDesign, true);
+  assert.deepEqual(open.calls, ["ping", "get_design_type", "execute_code"], "read plus a no-op command probe, no design mutation");
+  // Fusion's Home tab (faust issue #12): the add-in's own error kind says no design is open.
+  const home = await status("no-design");
+  assert.equal(home.result.connected, true);
+  assert.equal(home.result.activeDesign, false);
+  // Any other failure is unknown, never a guess either way.
+  const busy = await status("design-type-error");
+  assert.equal(busy.result.connected, true);
+  assert.equal("activeDesign" in busy.result, false);
+  // Not connected: no design read at all.
+  const down = await status("addin-down");
+  assert.equal(down.result.connected, false);
+  assert.equal("activeDesign" in down.result, false);
+  assert.deepEqual(down.calls, ["ping"]);
+  // A read that never finishes: not connected, the timeout named, and the next status starts a fresh session.
+  const { client: hung } = await start(t, "design-type-hang", { FUSION_MCP_PORT: String(port) });
+  const stuck = (await hung.callTool({ name: "fusion_mcp_status", arguments: { timeout_ms: 500 } })).structuredContent;
+  assert.equal(stuck.connected, false);
+  assert.equal("activeDesign" in stuck, false);
+  assert.match(stuck.error, /timed out/);
 });
 
 test("the add-in probe needs the add-in's own pong, not just an open port", async (t) => {
@@ -164,7 +198,7 @@ test("calls pass Fusion's content and errors through and share one long-lived se
   const { client, logPath } = await start(t);
   const first = await client.callTool({ name: "fusion_mcp_call", arguments: { tool_name: "create_sketch", arguments: { plane: "xy" } } });
   assert.equal(first.isError, undefined);
-  assert.deepEqual(first.structuredContent, {});
+  assert.equal(first.structuredContent, undefined, "do not mask real text with an empty structured reply");
   assert.match(text(first), /^\*\*create_sketch\*\* OK/);
   const second = await client.callTool({ name: "fusion_mcp_call", arguments: { tool_name: "set_parameter", arguments: { name: "width", value: 41 } } });
   assert.match(text(second), /set_parameter/);
@@ -172,7 +206,7 @@ test("calls pass Fusion's content and errors through and share one long-lived se
   // Arguments are checked against the discovered schema before anything is sent.
   const invalid = await client.callTool({ name: "fusion_mcp_call", arguments: { tool_name: "set_parameter", arguments: { name: "width" } } });
   assert.equal(invalid.isError, true);
-  assert.equal(invalid.structuredContent, undefined);
+  assert.equal(invalid.structuredContent?.status, "error");
   assert.match(text(invalid), /advertised input schema/);
   const unknown = await client.callTool({ name: "fusion_mcp_call", arguments: { tool_name: "measure_everything" } });
   assert.match(text(unknown), /does not advertise measure_everything/);
@@ -344,7 +378,7 @@ test("launch starts Fusion when it is not running and waits for the add-in", asy
 });
 
 test("callers sharing a slow start each keep their own deadline", { timeout: 60_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-fusion-shared-"));
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-fusion-shared-"));
   const saved = Object.fromEntries(["FUSION_MCP_COMMAND", "FUSION_MCP_ARGS", "FUSION_MCP_TIMEOUT_MS", "FUSION_MCP_PORT"].map((key) => [key, process.env[key]]));
   Object.assign(process.env, { FUSION_MCP_COMMAND: process.execPath, FUSION_MCP_ARGS: JSON.stringify([fixture, "slow-start", path.join(directory, "peer.jsonl")]), FUSION_MCP_TIMEOUT_MS: "30000", FUSION_MCP_PORT: String(await closedPort()) });
   const bridge = new FusionMcpBridge();
@@ -363,4 +397,86 @@ test("callers sharing a slow start each keep their own deadline", { timeout: 60_
   const status = await slow;
   assert.ok(status.tools.length > 0, "the shared start still completes for the caller that can wait");
   assert.equal(events(path.join(directory, "peer.jsonl")).filter((event) => event.event === "spawn").length, 1);
+});
+
+test("bound designs return their exact identity and import revisions into a separate document", async (t) => {
+  const {client, logPath} = await start(t, "binding");
+  const reply = await client.callTool({name: "fusion_mcp_new_design", arguments: {bind_document: true, source_f3d: "/project/current.f3d"}});
+  assert.equal(reply.isError, undefined, text(reply));
+  assert.equal(reply.structuredContent.document_id, "owned-document-token");
+  assert.equal(reply.structuredContent.document_binding, 1);
+  assert.deepEqual(events(logPath).filter(e => e.event === "call"), [{event: "call", name: "new_document", args: {source_f3d: "/project/current.f3d"}}]);
+});
+
+test("bound calls and all export subcalls carry the same document identity", async (t) => {
+  const {client, logPath, directory} = await start(t, "binding");
+  const changed = await client.callTool({name: "fusion_mcp_call", arguments: {document_id: "owned-document-token", tool_name: "set_parameter", arguments: {name: "width", value: 41}}});
+  assert.equal(changed.isError, undefined, text(changed));
+  const exported = await client.callTool({name: "fusion_mcp_export", arguments: {document_id: "owned-document-token", output_dir: directory, name: "bound"}});
+  assert.equal(exported.isError, undefined, text(exported));
+  const calls = events(logPath).filter(e => e.event === "call");
+  assert.deepEqual(calls.map(e => e.name), ["set_parameter", "execute_code", "export_stl", "export_f3d", "execute_code"]);
+  assert.ok(calls.every(e => e.args.document_id === "owned-document-token"));
+});
+
+test("legacy bridges cannot silently accept a bound call or bound design", async (t) => {
+  const {client, logPath} = await start(t);
+  for (const request of [
+    {name: "fusion_mcp_new_design", arguments: {bind_document: true}},
+    {name: "fusion_mcp_call", arguments: {document_id: "owned-document-token", tool_name: "set_parameter", arguments: {name: "width", value: 41}}},
+  ]) {
+    const result = await client.callTool(request);
+    assert.equal(result.isError, true);
+    assert.match(text(result), /document binding/);
+  }
+  assert.deepEqual(events(logPath).filter(e => e.event === "call"), []);
+});
+
+// Consumers may prefer structuredContent over text: never synthesize an empty object.
+test("Fusion proxy preserves upstream images and genuine structured results without duplication", async (t) => {
+  const {client} = await start(t, "mixed-content");
+  const reply = await client.callTool({name: "fusion_mcp_call", arguments: {tool_name: "create_sketch"}});
+  assert.deepEqual(reply, {content: [{type: "text", text: "Visible sketch result"}, {type: "image", mimeType: "image/png", data: "aW1hZ2U="}], structuredContent: {sketch: "Sketch1"}});
+});
+
+
+test("status detects a hung write handler after a successful design read, without replay", async t => {
+  const port = await addin(t);
+  const {client, logPath} = await start(t, "write-hang", {FUSION_MCP_PORT: String(port)});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const began = Date.now();
+    const result = (await client.callTool({name: "fusion_mcp_status", arguments: {timeout_ms: 500}})).structuredContent;
+    assert.equal(result.connected, false, "a read-only success cannot certify the write path");
+    assert.equal(result.responsive, false);
+    assert.equal(result.state, "unresponsive");
+    assert.match(result.reason, /Restart Fusion/);
+    assert.ok(Date.now() - began < 3000);
+  }
+  const log = events(logPath);
+  assert.equal(log.filter(e => e.event === "spawn").length, 2, "discard each timed-out session");
+  assert.equal(log.filter(e => e.name === "execute_code").length, 2, "one probe per request, never replay");
+  assert.equal(log.filter(e => e.name === "get_design_type").length, 2, "read path really answered");
+});
+
+test("status requires a fresh no-op receipt and reports Fusion's own startup state", async t => {
+  const port = await addin(t);
+  for (const [mode, state, responsive] of [["normal", "ready", true], ["starting", "starting", false], ["write-error", "unresponsive", false], ["stale-probe", "unresponsive", false]]) {
+    const {client, logPath} = await start(t, mode, {FUSION_MCP_PORT: String(port)});
+    const result = (await client.callTool({name: "fusion_mcp_status", arguments: {}})).structuredContent;
+    assert.equal(result.state, state, mode);
+    assert.equal(result.responsive, responsive, mode);
+    const probe = events(logPath).find(e => e.name === "execute_code");
+    assert.match(probe.args.code, /app.isStartupComplete/);
+    assert.doesNotMatch(probe.args.code, /documents.add|\.close\(|designType\s*=/, "status never opens/closes or edits a document");
+  }
+});
+
+
+test("status caps a caller's long timeout at five seconds for an existing Fusion session", async t => {
+  const port = await addin(t);
+  const {client} = await start(t, "write-hang", {FUSION_MCP_PORT: String(port)});
+  const began = Date.now();
+  const result = (await client.callTool({name: "fusion_mcp_status", arguments: {timeout_ms: 90000}})).structuredContent;
+  assert.equal(result.state, "unresponsive");
+  assert.ok(Date.now() - began < 8000, "status cannot inherit the 90-second design deadline");
 });

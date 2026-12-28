@@ -1,4 +1,4 @@
-// A stdio MCP peer shaped like faust-machines/fusion360-mcp-server at 19b9f1e95192: the same
+// A stdio MCP peer shaped like faust-machines/fusion360-mcp-server at 19b9f1e95192 (the fork the bridge pins adds document binding): the same
 // tool schemas and its "**tool** OK / key: value" text results. Never imports Fusion or runs code.
 import fs from "node:fs";
 import readline from "node:readline";
@@ -17,8 +17,13 @@ const tools = [
   { name: "export_stl", inputSchema: object({ body_name: { type: "string" }, file_path: { type: "string" } }, ["body_name"]) },
   { name: "export_f3d", inputSchema: object({ file_path: { type: "string" } }) },
   { name: "get_parameters", inputSchema: object() },
+  { name: "get_design_type", inputSchema: object() },
   { name: "set_parameter", inputSchema: object({ name: { type: "string" }, value: { type: "number" } }, ["name", "value"]) },
 ];
+if (mode === "binding") {
+  for (const tool of tools) tool.inputSchema.properties.document_id = {type: "string", minLength: 1};
+  tools.push({name: "new_document", inputSchema: object({source_f3d: {type: "string"}})});
+}
 function triangleStl() {
   const stl = Buffer.alloc(134);
   stl.writeUInt32LE(1, 80);
@@ -40,9 +45,20 @@ reader.on("line", (line) => {
   const { name, arguments: args = {} } = request.params;
   log({ event: "call", name, args });
   if (mode === "call-timeout") return;
+  if (mode === "mixed-content") return send(request.id, {content: [{type: "text", text: "Visible sketch result"}, {type: "image", mimeType: "image/png", data: "aW1hZ2U="}], structuredContent: {sketch: "Sketch1"}});
   if (name === "ping") return mode === "addin-down" ? error(request.id, name, "CONNECTION", "Fusion 360 not reachable") : ok(request.id, name, { pong: "True" });
   if (mode === "no-design") return error(request.id, name, "NO_ACTIVE_DESIGN", "No active design");
+  if (name === "get_design_type" && mode === "design-type-hang") return;
+  if (name === "get_design_type") return mode === "design-type-error" ? error(request.id, name, "UNKNOWN", "Fusion is busy")
+    : ok(request.id, name, { design_type: "parametric", design_type_id: 1 });
+  if (name === "new_document") return ok(request.id, name, {document: "Untitled", document_id: "owned-document-token", document_binding: 1, parametric: "True"});
   if (name === "execute_code") {
+    if (args.code.startsWith("# BAMBU_FUSION status_probe")) {
+      if (mode === "write-hang") return;
+      if (mode === "write-error") return error(request.id, name, "UNKNOWN", "write handler unavailable");
+      const nonce = /"nonce": "([^"]+)"/.exec(args.code)?.[1];
+      return ok(request.id, name, {executed: "True", result: JSON.stringify({nonce: mode === "stale-probe" ? "stale" : nonce, startupComplete: mode !== "starting"})});
+    }
     const marker = /^# BAMBU_FUSION (\w+)/.exec(args.code)?.[1];
     const result = marker === "new_design" ? { document: "Untitled", parametric: true }
       // The fixture STL is a flat 10 x 10 x 0 triangle; Fusion reports centimetres. Hidden and surface bodies are never exported.

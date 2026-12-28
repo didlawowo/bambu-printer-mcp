@@ -1,3 +1,4 @@
+import {trackedMkdtemp} from '../support/temp.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs/promises';
@@ -12,7 +13,7 @@ const load = async () => {
 };
 const header = (model='P1S', material='PLA', nozzle='0.4') => `; printer_model = Bambu Lab ${model}\n; nozzle_diameter = ${nozzle}\n; filament_type = ${material}\n`;
 async function fixture(t, text, entries) {
-  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bambu-file-safety-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await trackedMkdtemp(path.join(os.tmpdir(),'bambu-file-safety-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const filename=path.join(dir,entries ? 'job.gcode.3mf' : 'job.gcode');let bytes=text;
   if(entries) {const zip=new JSZip();for(const [key,value] of Object.entries(entries)) zip.file(key,typeof value==='string'?value:JSON.stringify(value));bytes=await zip.generateAsync({type:'nodebuffer'});}
   await fs.writeFile(filename,bytes); return filename;
@@ -39,6 +40,16 @@ test('credible model nozzle and material metadata are mandatory and contradictio
     await assert.rejects(inspect(t,source+'\nM104 S220\n'),/metadata|model|material|nozzle|contradict|unknown/i);
   await assert.rejects(inspect(t,header()+'M104 S220\n',{model:'p1s',nozzleDiameters:[0.6]}),/nozzle/i);
   await assert.rejects(inspect(t,header()+'; curr_bed_type = Textured PEI Plate\nM104 S220\n',{model:'p1s',bedType:'Smooth PEI Plate'}),/bed/i);
+});
+test('a P1P accepts a job sliced for the P1S, and no other cross-model job is accepted',async t=>{
+  const r=await inspect(t,header('P1S')+'M104 S250\nM140 S60\n',{model:'p1p'});
+  assert.equal(r.model,'p1p');assert.equal(r.maxNozzleTemperature,250);
+  const entries={'Metadata/project_settings.config':{printer_model:'Bambu Lab P1S',nozzle_diameter:['0.4'],filament_type:['PLA']},'Metadata/plate_1.gcode':header('P1S')+'M104 S250\n'};
+  assert.equal((await inspect(t,'',{model:'p1p'},entries)).model,'p1p');
+  await assert.rejects(inspect(t,header('P1S')+'M104 S400\n',{model:'p1p'}),/temperature|limit|target/i,'limits still apply');
+  for(const [file,printer] of [['P1P','p1s'],['X1C','p1p'],['A1','p1p'],['P1S','a1'],['P1S','x1c']])
+    await assert.rejects(inspect(t,header(file)+'M104 S220\n',{model:printer}),/contradicts requested model/,`${file} file on ${printer}`);
+  await assert.rejects(inspect(t,header('P1S')+'; printer_model = Bambu Lab P1P\nM104 S220\n',{model:'p1p'}),/contradict/i,'mixed declarations in one file');
 });
 test('selected plate alone is inspected before dispatch and project metadata can supply headers',async t=>{
   const entries={'Metadata/project_settings.config':{printer_model:'Bambu Lab P1S',nozzle_diameter:['0.4'],filament_type:['PLA','PETG']},'Metadata/plate_1.gcode':header()+'M104 S400\n','Metadata/plate_2.gcode':'T1\nM104 S250\nM140 S60\n','Metadata/plate_2.json':{filament_ids:[1]}};
@@ -126,6 +137,57 @@ test('Bambu nozzle_volume_type is retained and conflicting flow aliases reject',
   const result=await inspect(t,'',{model:'h2d'},entries);assert.deepEqual(result.nozzleFlows,['high_flow','high_flow']);
   entries['Metadata/project_settings.config'].nozzle_volume_type=['Standard','High Flow'];
   await assert.rejects(inspect(t,'',{model:'h2d'},entries),/nozzle.*flow|contradict/i);
+});
+// OrcaSlicer 2.5.0 (40ecc66f) macOS CLI output: the cache-backed machine
+// keeps a singleton volume type, but writes both selected physical variants.
+function orcaDualFlowEntries(model='X2D') {
+  const extruders=model==='X2D'?['Direct Drive','Bowden']:['Direct Drive','Direct Drive'];
+  const variants=extruders.map(type=>`${type} Standard`);
+  return {
+    'Metadata/project_settings.config':{
+      printer_model:`Bambu Lab ${model}`,nozzle_diameter:['0.4','0.4'],filament_type:['PLA'],
+      nozzle_volume_type:['Standard'],extruder_type:extruders,
+      printer_extruder_id:['1','1','1','2','2','2'],
+      printer_extruder_variant:extruders.flatMap(type=>[`${type} Standard`,`${type} High Flow`,`${type} E3D High Flow`]),
+      nozzle_type:['undefine','undefine','undefine','undefine','undefine','undefine']
+    },
+    'Metadata/plate_1.gcode':header(model,'PLA','0.4,0.4')+
+      '; nozzle_volume_type = Standard\n; nozzle_type = undefine,undefine\n; printer_extruder_id = 1,2\n'+
+      `; printer_extruder_variant = "${variants[0]}";"${variants[1]}"\n; extruder_type = ${extruders.join(',')}\n`+
+      '; physical_extruder_map = 1,0\n; filament_map = 1\nM104 S220\n'
+  };
+}
+test('Orca dual-nozzle singleton volume type resolves from both selected physical variants',async t=>{
+  for(const model of ['X2D','H2C','H2D']) {
+    const entries=orcaDualFlowEntries(model);
+    const result=await inspect(t,'',{model:model.toLowerCase()},entries);
+    assert.deepEqual(result.nozzleFlows,['standard','standard']);
+    assert.deepEqual(result.nozzleTypes,['undefine','undefine']);
+    assert.deepEqual(result.filamentNozzleIndices,[1]);
+    for(const target of [300,400]) {
+      const hot={...entries,'Metadata/plate_1.gcode':entries['Metadata/plate_1.gcode']+`M104 S${target}\n`};
+      await assert.rejects(inspect(t,'',{model:model.toLowerCase()},hot),/temperature|limit/i);
+    }
+  }
+});
+test('Orca singleton volume never fills missing, conflicting or unordered physical selections',async t=>{
+  for(const [before,after] of [
+    ['; printer_extruder_id = 1,2\n',''],['printer_extruder_id = 1,2','printer_extruder_id = 2,1'],
+    ['printer_extruder_id = 1,2','printer_extruder_id = 1'],
+    ['; extruder_type = Direct Drive,Bowden\n',''],
+    ['; printer_extruder_variant = "Direct Drive Standard";"Bowden Standard"\n',''],
+    ['"Direct Drive Standard";"Bowden Standard"','"Direct Drive Standard"'],
+    ['"Bowden Standard"','"Bowden High Flow"'],
+    ['nozzle_volume_type = Standard','nozzle_volume_type = Standard,High Flow'],
+    ['nozzle_volume_type = Standard','nozzle_volume_type = Standard,Standard,Standard'],
+    ['nozzle_volume_type = Standard','nozzle_flow = Standard'],
+  ]) {
+    const entries=orcaDualFlowEntries();entries['Metadata/plate_1.gcode']=entries['Metadata/plate_1.gcode'].replace(before,after);
+    await assert.rejects(inspect(t,'',{model:'x2d'},entries),/metadata|extruder|variant|nozzle.*flow|volume/i,`${before} -> ${after}`);
+  }
+  const entries=orcaDualFlowEntries();
+  entries['Metadata/project_settings.config'].nozzle_volume_type=['Standard','High Flow'];
+  await assert.rejects(inspect(t,'',{model:'x2d'},entries),/contradict/i);
 });
 test('selected plate nozzle diameters must match project metadata with float precision tolerance',async t=>{
   const entries={'Metadata/plate_1.gcode':header('H2D','PLA','0.4;0.4')+'M104 S220\n','Metadata/plate_1.json':{nozzle_diameter:0.4000000059604645}};
@@ -464,6 +526,107 @@ test('X2D vendor switches and runout purge retain declared filament and heater c
     await assert.rejects(inspect(t,header(model,'PLA',model==='H2D'?'0.4;0.4':'0.4')+command+'\n',{model:model.toLowerCase()}),/parameter|unsupported/i);
 });
 
+// Bambu Studio and OrcaSlicer start templates on X2D, H2D, H2D Pro, H2C, H2S and P2S
+// fill both startup M620.10 lines from initial_no_support_filament_id:
+// T is flush_temperatures and P is nozzle_temperature_initial_layer of the filament
+// the following M620 S<id>A loads (#184).
+const x2dStartupFlush = (first, flush=270, print=245) =>
+  `M620.10 A0 F523.843 H0.4 T${flush} P${print} S1\nM620.10 A1 F523.843 H0.4 T${flush} P${print} S1\nM620.11 P0 L0 I${first} B1 E0\nM620.11 K0 I${first} B1 R0\nM620 S${first}A H1 B\nM620.22 I${first} P1\n`;
+test('X2D startup flush targets bind to the initial filament, not every declared material', async t => {
+  const base=header('X2D','PETG;PLA','0.4;0.4');
+  const change='M621 S0A B\nM620 S1A B H0\nM620.10 A0 F523.843 L100 H0.4 T270 P245 S1\nM620.10 A1 F523.843 L100 H0.4 T240 P220 S1\nM620.22 I1 P1\nM104 S220\nM621 S1A B\n';
+  const result=await inspect(t,base+x2dStartupFlush(0)+'T0 H1\nM109 S245\n'+change,{model:'x2d'});
+  assert.equal(result.maxNozzleTemperature,270);
+  assert.deepEqual(result.usedFilamentPositions,[0,1]);
+  // Non-zero initial filament index (e.g. PLA on slot 0, PETG first on slot 1).
+  const petgSecond=await inspect(t,header('X2D','PLA;PETG','0.4;0.4')+x2dStartupFlush(1)+'T1 H1\nM621 S1A B\nM104 S245\n',{model:'x2d'});
+  assert.equal(petgSecond.maxNozzleTemperature,270);
+  assert.deepEqual(petgSecond.usedFilamentPositions,[1]);
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0,310),{model:'x2d'}),/300 C (?:hardware|material policy) limit/,'over-limit flush target for the initial PETG');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0,270,305),{model:'x2d'}),/300 C (?:hardware|material policy) limit/,'over-limit print target for the initial PETG');
+  await assert.rejects(inspect(t,header('X2D','PLA;PETG','0.4;0.4')+x2dStartupFlush(0),{model:'x2d'}),/PLA.*260/i,'initial PLA cannot flush at 270');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0).replace(/M620 S0A.*\n/,''),{model:'x2d'}),/PLA.*260/i,'no following selection keeps every declared material');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0)+change.replace('T240','T270'),{model:'x2d'}),/PLA.*260/i,'filament-change flush target for the incoming PLA');
+});
+
+test('startup M620.10 binding spans official startup models and rejects intervening or spoofed forms', async t => {
+  const cases=[
+    ['H2D','h2d','0.4;0.4','T1001\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P0 I0 B1 E0\nM628 S1\nM620.11 S1 L0 I0 B1 R10 D8 E-18 F400\nM629\nM620 S0A H1\nT0 H1\nM621 S0A\n'],
+    ['H2D Pro','h2dpro','0.4;0.4','T1001\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P0 I0 E0\nM628 S1\nM620.11 S1 L0 I0 R10 D8 E-18 F400\nM629\nM620 S0A\nT0\nM621 S0A\n'],
+    ['H2C','h2c','0.4;0.4','T1000\nT1001\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P1 I0 B1 E0\nM628 S1\nM620.11 S1 L0 I0 B1 R10 D8 E-18 F400\nM629\nM620 S0A H1\nT0 H1\nM621 S0A\n'],
+    ['H2S','h2s','0.4','T1000 O0\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P0 I0 E0\nM620 S0A\nT0\nM621 S0A\n'],
+    ['P2S','p2s','0.4','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P0 L0 I0 E0\nM620.11 K0 I0 R0\nM620 S0A\nT0\nM621 S0A\n'],
+  ];
+  for(const [label,model,nozzle,routine] of cases) {
+    const result=await inspect(t,header(label,'PETG;PLA',nozzle)+routine,{model});
+    assert.equal(result.maxNozzleTemperature,270,label);
+    assert.deepEqual(result.usedFilamentPositions,[0],label);
+  }
+  // Models without this startup form stay checked against every declared material.
+  for(const [label,model] of [['P1S','p1s'],['A1','a1'],['X1C','x1c']]) {
+    await assert.rejects(
+      inspect(t,header(label,'PETG;PLA','0.4')+'M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A\n',{model}),
+      /PLA.*260/i,label);
+  }
+  const base=header('X2D','PETG;PLA','0.4;0.4');
+  const blocked=[
+    ['intervening extrusion','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nG1 X10 Y10 E5\nM620 S0A H1 B\n'],
+    ['intervening dwell','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nG4 S60\nM620 S0A H1 B\n'],
+    ['intervening heater','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM104 S200\nM620 S0A H1 B\n'],
+    ['standalone A0 without A1','M620.10 A0 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['standalone A1 without A0','M620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['mismatched A0/A1 targets','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T280 P245 S1\nM620 S0A H1 B\n'],
+    ['toolchange L parameter in startup','M620.10 A0 F400 L100 H0.4 T270 P245 S1\nM620.10 A1 F400 L100 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['mismatched M620.11 filament','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620.11 P0 L0 I1 B1 E0\nM620 S0A H1 B\n'],
+    ['unclosed M628 before M620','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM628 S1\nM620 S0A H1 B\n'],
+    ['bare T0 instead of M620 S0A','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nT0\n'],
+    ['unload sentinel after pair','M620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S65535A B\n'],
+    ['re-entry after unload','T1\nM104 S220\nT65535\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['after layer change',';LAYER_CHANGE\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['after startup end marker','; MACHINE_START_GCODE_END\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['high P carried into PLA load','M620.10 A0 F400 H0.4 T270 P270 S1\nM620.10 A1 F400 H0.4 T270 P270 S1\nM620 S0A H1 B\nT1 H0\n'],
+    ['repeated startup M620.10 pair after failed lookahead','M620.10 A0 F400 H0.4 T245 P220 S1\nM620.10 A1 F400 H0.4 T245 P220 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['earlier startup A0 before pair','M620.10 A0 F400 H0.4 T245 P220 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+    ['earlier non-startup A0 with L before pair','M620.10 A0 F400 L100 H0.4 T245 P220 S1\nM620.10 A0 F400 H0.4 T270 P245 S1\nM620.10 A1 F400 H0.4 T270 P245 S1\nM620 S0A H1 B\n'],
+  ];
+  for(const [name,program] of blocked) {
+    await assert.rejects(inspect(t,base+program,{model:'x2d'}),/PLA.*260|material|limit/i,name);
+  }
+});
+
+test('installed startup templates pass two-material PETG-first PLA-second inspection', async t => {
+  const base='/Applications/BambuStudio.app/Contents/Resources/profiles/BBL/machine/';
+  const models=[['X2D','x2d','0.4;0.4'],['H2D','h2d','0.4;0.4'],['H2D Pro','h2dpro','0.4;0.4'],['H2C','h2c','0.4;0.4'],['H2S','h2s','0.4'],['P2S','p2s','0.4']];
+  for(const [label,model,nozzle] of models) {
+    let profile;
+    try {profile=await resolveBblMachineProfile(path.resolve(base,'../..'),`Bambu Lab ${label} 0.4 nozzle`);}
+    catch {t.skip('installed BambuStudio profiles unavailable');return;}
+    const replace=expression=>/flush_temperatures/.test(expression)?'270'
+      :/nozzle_temperature_initial_layer|first_layer_temperature/.test(expression)?'245'
+      :/nozzle_temperature/.test(expression)?'250'
+      :/chamber_temperature/.test(expression)?'0'
+      :/bed_temperature/.test(expression)?'70'
+      :/nozzle_diameter/.test(expression)?'0.4'
+      :/filament_type/.test(expression)?'PETG'
+      :/(?:volumetric|feedrate)/.test(expression)?'400'
+      :/(?:extruder|filament_id|first.*filaments|hotend|nozzle_id)/.test(expression)?'0'
+      :/filament_map/.test(expression)?'1'
+      :'1';
+    // Keep only the non-0.2 branch of the startup M620.10 conditional so the pair appears once, as sliced.
+    const start=profile.machine_start_gcode
+      .replace(/\{if [^\n]*nozzle_diameter[^\n]*== 0\.2\)\}[\s\S]*?\{else\}/g,'')
+      .replace(/^[ \t]*\{[\s\S]*?\}[^\n]*$/gm,'')
+      .replace(/\{[^{}]*\}/g,replace)
+      .replace(/\[[^\[\]]*\]/g,replace);
+    const prefix=model==='h2c'
+      ? '; EXECUTABLE_BLOCK_START\n; nozzle_temperature_initial_layer = 245,220\n'
+      : '';
+    const suffix=model==='h2c' ? '\n; MACHINE_START_GCODE_END\n' : '';
+    const result=await inspect(t,header(label,'PETG;PLA',nozzle)+prefix+start+suffix,{model});
+    assert.equal(result.maxNozzleTemperature,270,label);
+  }
+});
+
 // Exact forms from OrcaSlicer 2.4.2 X2D 0.4 output (PLA cube and PETG HF shelf,
 // both printed successfully on a physical X2D outside this MCP).
 const orcaX2dStartup = (target=230) => `M620.17 T0 S${target} L-1\nM620.17 T1 S${target} L0\nM620 D-1\nG383 O1 T${target} L0\n`;
@@ -499,6 +662,70 @@ for(const model of ['X2D','H2D','H2D Pro']) test(`${model} L-1 preheat keeps eve
 });
 test('H2C still rejects unassigned-nozzle preheat without a verified vendor form', async t => {
   await assert.rejects(inspect(t,header('H2C','PETG;PETG','0.4;0.4')+'M620.17 T0 S230 L-1\n',{model:'h2c'}),/position -1 has no declared material/);
+});
+for(const model of ['X2D','H2D','H2D Pro']) test(`${model} Bambu Studio startup M620.17 L0 fallback does not require unused filament 0`, async t => {
+  const normalized=model.toLowerCase();
+  const baseEntries=(filamentTypes=['PETG','PETG','PETG','PETG','PLA'],filamentIds=[4],nozzles=['0.4','0.4'])=>({
+    'Metadata/project_settings.config':{printer_model:`Bambu Lab ${model}`,nozzle_diameter:nozzles,filament_type:filamentTypes},
+    'Metadata/plate_1.json':{filament_ids:filamentIds},
+  });
+  // Both startup calibration blocks (G383 O1 and G383.3) with either T1 or T0 unused.
+  for(const [label,startup] of [
+    ['T1 unused', 'M620.17 T0 S220 L4\nM620.17 T1 S250 L0\nG383 O1 T220 L4\nM620.17 T0 S220 L4\nM620.17 T1 S250 L0\nG383.3 T220 L4\n'],
+    ['T0 unused', 'M620.17 T0 S250 L0\nM620.17 T1 S220 L4\nG383 O1 T220 L4\n'],
+  ]) {
+    const result=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':startup+'T4\nM104 S220\n; MACHINE_START_GCODE_END\nG1 X10 Y10 E1\n'});
+    assert.deepEqual(result.usedFilamentPositions,[4],`${model} ${label}`);
+    assert.equal(result.maxNozzleTemperature,250,`${model} ${label}`);
+  }
+  // Thermal safety stays strict: S on L0 must pass hardware limit and every declared material.
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[4]),'Metadata/plate_1.gcode':'M620.17 T0 S220 L4\nM620.17 T1 S270 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /PLA nozzle temperature 270/,
+    'startup L0 fallback checks every declared material',
+  );
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PETG'],[4]),'Metadata/plate_1.gcode':'M620.17 T0 S250 L4\nM620.17 T1 S360 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /hardware limit/,
+    'startup L0 fallback keeps hardware ceiling',
+  );
+  // T cannot widen beyond physical nozzles 0 and 1 even if the file declares three nozzles.
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[4],['0.4','0.4','0.4']),'Metadata/plate_1.gcode':'M620.17 T2 S220 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /nozzle\/material temperature mapping/,
+    'T2 with three declared nozzles stays rejected',
+  );
+  // After startup closes (end marker, layer marker, or XY+E deposition), L0 still counts as filament 0.
+  for(const closer of ['; MACHINE_START_GCODE_END', '; CHANGE_LAYER', 'G1 X10 Y10 E1']) {
+    const after=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':`T4\n${closer}\nM620.17 T1 S250 L0\nG1 X20 Y20 E2\n`});
+    assert.deepEqual(after.usedFilamentPositions,[0,4],`after ${closer}`);
+  }
+  // Non-zero L (L1), missing plate_1.json, explicit T0 selection, or filament 0 in plate_1.json still require mapping.
+  const nonzeroL=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':'M620.17 T1 S250 L1\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(nonzeroL.usedFilamentPositions,[1,4],'non-zero L still marks spool used');
+  const explicitT0=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':'M620.17 T1 S250 L0\nT0\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(explicitT0.usedFilamentPositions,[0,4],'explicit T0 still marks filament 0 used');
+  const rawGcode=await inspect(t,header(model,'PETG;PETG;PETG;PETG;PLA','0.4;0.4')+'M620.17 T0 S220 L4\nM620.17 T1 S250 L0\nT4\nG1 X10 Y10 E1\n',{model:normalized});
+  assert.deepEqual(rawGcode.usedFilamentPositions,[0,4],'without plate filament_ids metadata, L0 still marks filament 0 used');
+  const bothUsed=await inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[0,4]),'Metadata/plate_1.gcode':'M620.17 T0 S270 L0\nM620.17 T1 S220 L4\nT0\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(bothUsed.usedFilamentPositions,[0,4],'when plate uses filament 0, L0 keeps filament 0 thermal binding (PETG 270 C)');
+});
+test('H2D GUI 8-filament fixture with startup M620.17 L0 fallback keeps usedFilamentPositions at [4]', async t => {
+  const project=JSON.parse(await fs.readFile(new URL('../fixtures/h2d_gui_sliced/project_settings.config',import.meta.url),'utf8'));
+  const plate=JSON.parse(await fs.readFile(new URL('../fixtures/h2d_gui_sliced/plate_1.json',import.meta.url),'utf8'));
+  const result=await inspect(t,'',{model:'h2d'},{
+    'Metadata/project_settings.config':project,
+    'Metadata/plate_1.json':plate,
+    'Metadata/plate_1.gcode':'M620.17 T0 S255 L4\nM620.17 T1 S245 L0\nG383 O1 T255 L4\nM620.17 T0 S255 L4\nM620.17 T1 S245 L0\nG383.3 T255 L4\nT4\nM104 S255\n; MACHINE_START_GCODE_END\nG1 X10 Y10 E1\n',
+  });
+  assert.deepEqual(result.usedFilamentPositions,[4]);
+  // H2C has no verified M620.17 L0 fallback template; L0 still marks filament 0 used there.
+  const h2c=await inspect(t,'',{model:'h2c'},{
+    'Metadata/project_settings.config':{printer_model:'Bambu Lab H2C',nozzle_diameter:['0.4','0.4'],filament_type:['PETG','PLA']},
+    'Metadata/plate_1.json':{filament_ids:[1]},
+    'Metadata/plate_1.gcode':'M620.17 T0 S220 L1\nM620.17 T1 S240 L0\nT1\nG1 X10 Y10 E1\n',
+  });
+  assert.deepEqual(h2c.usedFilamentPositions,[0,1]);
 });
 test('X2D time-lapse capture accepts only its exact parameters inside the machine volume', async t => {
   const base=header('X2D','PETG','0.4;0.4');
@@ -610,6 +837,13 @@ test('H2C selected variant agrees with supplied logical extruder and flow mappin
       await assert.rejects(inspect(t,'',{model:'h2c'},conflicting),/variant|mapping/);
     }
   }
+});
+test('H2C does not resolve its startup offset against an H3C TPU285 filament variant',async t=>{
+  const entries=h2cVariantFixture();
+  entries['Metadata/project_settings.config'].filament_extruder_variant[0]='Direct Drive TPU285';
+  entries['Metadata/plate_1.gcode']='; filament_map = 1\n; extruder_type = Direct Drive,Bowden\n; filament_volume_map = 4\n'+
+    entries['Metadata/plate_1.gcode'].replace('Direct Drive Standard','Direct Drive TPU285');
+  await assert.rejects(inspect(t,'',{model:'h2c'},entries),/variant|mapping/);
 });
 test('H2C selected variant bases retain independent material and hardware ceilings',async t=>{
   // Derived target is safe (200), but the PLA base (280) is not.
@@ -790,4 +1024,95 @@ test('H2C hotend pre-cooling uses the incoming filament and independent thermal 
   await assert.rejects(inspect(t,header('H2C','PLA;PA-CF','0.4;0.4')+'M620.15 P300\n',{model:'h2c'}),/temperature|material|limit/i,'unknown selection checks all materials');
   for(const model of ['H2D','X2D','P1S'])
     await assert.rejects(inspect(t,header(model,'PLA',model==='P1S'?'0.4':'0.4;0.4')+'M620 S0A\nM620.15 P180\n',{model:model.toLowerCase()}),/unsupported M620.15/);
+});
+
+// Studio v02.09.01.70, GCodeWriter::set_temperature: LayerChange emits
+// M104 M S<target> with an optional T tool. The bare M is not a heat target.
+test('Studio 2.9 layer-change M104 M retains independent temperature checks',async t=>{
+  for(const [name,model,nozzles,command] of [
+    ['P1S','p1s','0.4','M104 M S210'],
+    ['A1','a1','0.4','M104 M S210'],
+    ['X2D','x2d','0.4;0.4','M104 M S210 T1'],
+  ]) {
+    const result=await inspect(t,header(name,'PLA',nozzles)+command+'\n',{model});
+    assert.equal(result.maxNozzleTemperature,210);
+  }
+  await assert.rejects(inspect(t,header()+'M104 M S400\n'),/temperature|limit/i);
+  await assert.rejects(inspect(t,header('X2D','ABS;PLA','0.4;0.4')+'T0\nM104 M S290 T1\n',{model:'x2d'}),/PLA|temperature|limit/i);
+});
+test('Studio layer-change marker rejects numeric flags, extra forms and missing targets',async t=>{
+  for(const command of ['M104 M1 S210','M104 M0 S210','M104 M','M104 M R210','M104 M S210 R220','M104 M M S210','M104 M S210 A','M104 M S210 N0','M109 M S210','M140 M S60','M104 M S210 T4'])
+    await assert.rejects(inspect(t,header()+command+'\n'),/temperature|parameter|target|nozzle|command/i,command);
+});
+
+// Studio v02.09.01.70, GCodeProcessor.cpp add_M104_lines: a print that uses both
+// extruders gets `M104 T<heater> S<target> N0 W|C` lines ("Multi extruder pre heating"
+// and "Multi extruder pre cooling"). The bare W or C marks heating or cooling and is
+// not a heat target. The lines below are from H2C, H2D and X2D slices of one project.
+test('Studio 2.9.1 multi-extruder pre-heating W and pre-cooling C markers retain independent temperature checks',async t=>{
+  for(const [name,model] of [['H2C','h2c'],['H2D','h2d'],['H2D Pro','h2dpro'],['X2D','x2d']]) {
+    const result=await inspect(t,header(name,'PLA;PLA','0.4;0.4')+'M104 T1 S25 N0 C ;Multi extruder pre cooling\nM104 T0 S184 N0 W ;Multi extruder pre heating\nM104 T1 S159 N0 C\nM104 S220\n',{model});
+    assert.equal(result.maxNozzleTemperature,220,name);
+  }
+  // The marker never relaxes a hardware or material ceiling.
+  await assert.rejects(inspect(t,header('H2C','PLA;PLA','0.4;0.4')+'M104 T1 S400 N0 W\n',{model:'h2c'}),/temperature|limit/i);
+  await assert.rejects(inspect(t,header('H2C','ABS;PLA','0.4;0.4')+'M104 T1 S290 N0 W\n',{model:'h2c'}),/PLA|temperature|limit/i);
+});
+test('Studio multi-extruder markers reject numeric flags, other forms and single-nozzle C',async t=>{
+  for(const command of ['M104 T1 S25 N0 C1','M104 T1 S25 N0 W0','M104 T1 S25 N0 C W','M104 T1 S25 N0 C C','M104 T1 S25 C','M104 S25 N0 C','M104 T1 N0 C','M104 T1 R25 N0 C','M104 T1 S25 N-0 W','M104 T1 S25 N+0 W','M104 T1 S25 N0.0 W','M104 T1 S25 N00 W','M104 T1 S25 N1 W','M104 T1 S25 N2 W','M104 T2 S25 N0 W','M104 T1 S25 N0 C A','M104 M S210 T1 C','M109 T1 S25 N0 C','M109 T1 S220 N0 W','M140 S55 C','M191 S40 W','M104 S220 W'])
+    await assert.rejects(inspect(t,header('H2C','PLA;PLA','0.4;0.4')+command+'\n',{model:'h2c'}),/unsupported|parameter|target|nozzle|duplicate/i,command);
+  for(const [name,nozzle] of [['P1S','0.4'],['H2S','0.4'],['A1','0.4'],['P2S','0.4']]) for(const command of ['M104 T0 S25 N0 C','M104 S220 C','M104 S220 W','M104 S220 N0','M104 T0 S225 N0','M104 T0 S225 W','M104 T0 S225 N0 W0','M104 T0 S225 N0 W A','M104 T0 R225 N0 W','M104 T0 S225 N-0 W','M104 T0 S225 N+0 W','M104 T0 S225 N0.0 W','M104 T0 S225 N00 W','M109 T0 S225 N0 W'])
+    await assert.rejects(inspect(t,header(name,'PLA',nozzle)+command+'\n',{model:name.toLowerCase()}),/unsupported|parameter|target/i,name+' '+command);
+});
+// Studio v02.09.02.65 adds `M104 T0 S<target> N0 W ;Wipe tower reheat before wipe`
+// to P2S multi-filament slices. The bare W is still a mode marker, not a target.
+test('Studio 2.9.2 single-nozzle prime-tower reheat W marker retains temperature checks',async t=>{
+  for(const [name,nozzle] of [['P1S','0.4'],['H2S','0.4'],['A1','0.4'],['P2S','0.4']]) {
+    const result=await inspect(t,header(name,'PLA',nozzle)+'M104 T0 S225 N0 W ;Wipe tower reheat before wipe\n',{model:name.toLowerCase()});
+    assert.equal(result.maxNozzleTemperature,225,name);
+  }
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T0 S400 N0 W\n',{model:'p2s'}),/temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','ABS;PLA','0.4')+'M104 T0 S290 N0 W\n',{model:'p2s'}),/PLA|temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','ABS;PLA','0.4')+'T0\nM104 T0 S290 N0 W\n',{model:'p2s'}),/PLA|temperature|limit/i);
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T0 S25 N1 W\n',{model:'p2s'}),/unsupported|parameter|nozzle/i);
+  await assert.rejects(inspect(t,header('P2S','PLA','0.4')+'M104 T1 S25 N0 W\n',{model:'p2s'}),/nozzle/i);
+});
+
+// Bambu Studio 02.08.02.61 names each plate three ways: project_settings / G-code header curr_bed_type
+// uses the enum key (libslic3r/PrintConfig.cpp:437-445), plate_N.json bed_type the G-code string
+// (PrintConfig.hpp:437-456 bed_type_to_gcode_string), and this server's bed_type its own token.
+const STUDIO_PLATES=[
+  ['Cool Plate','cool_plate','cool_plate'],
+  ['Engineering Plate','eng_plate','engineering_plate'],
+  ['High Temp Plate','hot_plate','hot_plate'],
+  ['Textured PEI Plate','textured_plate','textured_plate'],
+  ['Supertack Plate','supertack_plate','supertack_plate'],
+];
+test('every Bambu Studio plate agrees across its enum key, plate_N.json token and the selected bed type',async t=>{
+  for(const [key,token,selected] of STUDIO_PLATES) {
+    const entries={'Metadata/project_settings.config':{printer_model:'Bambu Lab P1S',nozzle_diameter:['0.4'],filament_type:['PLA'],curr_bed_type:key},
+      'Metadata/plate_1.json':{bed_type:token,filament_ids:[0]},'Metadata/plate_1.gcode':header()+`; curr_bed_type = ${key}\nM104 S220\n`};
+    await inspect(t,'',{model:'p1s',bedType:selected},entries);
+    // The GUI's label for the plate means the same plate.
+    for(const other of STUDIO_PLATES.filter(plate=>plate[0]!==key))
+      await assert.rejects(inspect(t,'',{model:'p1s',bedType:other[2]},entries),/bed/i,`${key} selected as ${other[2]}`);
+  }
+  // "Smooth PEI Plate / High Temp Plate" is the GUI label of High Temp Plate (PrintConfig.cpp:1309).
+  const hot={'Metadata/project_settings.config':{printer_model:'Bambu Lab P1S',nozzle_diameter:['0.4'],filament_type:['PLA'],curr_bed_type:'High Temp Plate'},
+    'Metadata/plate_1.json':{bed_type:'hot_plate',filament_ids:[0]},'Metadata/plate_1.gcode':header()+'M104 S220\n'};
+  await inspect(t,'',{model:'p1s',bedType:'Smooth PEI Plate / High Temp Plate'},hot);
+  // Two different plates in one file still contradict.
+  hot['Metadata/plate_1.json'].bed_type='eng_plate';
+  await assert.rejects(inspect(t,'',{model:'p1s'},hot),/contradictory bed type/);
+});
+test('real Bambu Studio 02.08.02.61 slices on the Engineering and SuperTack plates pass inspection with their bed type',async ()=>{
+  // macOS CLI slices of a 20 mm cube (Nov 6 2026): plate_1.json bed_type eng_plate / supertack_plate,
+  // curr_bed_type "Engineering Plate" / "Supertack Plate".
+  const {inspectPrintFile}=await load();
+  const file=name=>new URL(`../fixtures/studio-02.08.02.61/${name}`,import.meta.url).pathname;
+  for(const [name,bed,other] of [['p1s-engineering-plate-petg.3mf','engineering_plate','textured_plate'],['p1s-supertack-plate-pla.3mf','supertack_plate','cool_plate']]) {
+    const result=await inspectPrintFile(file(name),{model:'p1s',nozzleDiameters:[0.4],plateIndex:0,bedType:bed});
+    assert.equal(result.model,'p1s');
+    await assert.rejects(inspectPrintFile(file(name),{model:'p1s',nozzleDiameters:[0.4],plateIndex:0,bedType:other}),/bed type/);
+  }
 });

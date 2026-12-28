@@ -1,7 +1,12 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.51",
+  "version": "1.1.140",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
+  "counterpart": {
+    "contract": "counterpart/1",
+    "notes": "Starts 41% faster with 31 MB less idle memory, reads 3MF metadata without inflating meshes, and updates printer status without fixed sleeps.",
+    "autoUpdate": true
+  },
   "main": "dist/index.js",
   "repository": {
     "type": "git",
@@ -12,12 +17,14 @@
     "start": "node dist/index.js",
     "start:stdio": "MCP_TRANSPORT=stdio node dist/index.js",
     "start:http": "MCP_TRANSPORT=streamable-http node dist/index.js",
-    "build": "tsc",
-    "test": "npm run build && node --test --import ./tests/support/isolate-studio-config.mjs tests/*.test.mjs tests/**/*.test.mjs",
+    "build": "tsc && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/safety',{recursive:true});fs.copyFileSync('src/safety/hms-messages.json.gz','dist/safety/hms-messages.json.gz')\"",
+    "test": "npm run build && node scripts/test-with-temp-guard.mjs --import ./tests/support/isolate-studio-config.mjs tests/*.test.mjs tests/**/*.test.mjs",
     "package:mcpb": "npm run build && node scripts/package-mcpb.mjs",
     "version": "node scripts/sync-manifest-version.mjs",
     "postinstall": "node scripts/install-patches.mjs",
-    "build:native": "sh scripts/build-bambu-native.sh"
+    "build:native": "sh scripts/build-bambu-native.sh",
+    "build:native:release": "sh scripts/build-bambu-native.sh --universal --output native/macos-universal/bambu-native-print",
+    "prepublishOnly": "node scripts/native-release.mjs verify"
   },
   "bin": {
     "bambu-printer-mcp": "dist/index.js",
@@ -33,6 +40,7 @@
     "LICENSE",
     "native/*.cpp",
     "native/*.h",
+    "native/macos-universal/bambu-native-print",
     "scripts/build-bambu-native.sh",
     "scripts/setup-bambu-native.mjs"
   ],
@@ -48,13 +56,15 @@
   "author": "David Montgomery",
   "license": "GPL-2.0",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "bambu-node": "3.22.21",
-    "basic-ftp": "^6.2.3",
+    "basic-ftp": "6.2.6",
     "dotenv": "^16.3.1",
     "jszip": "^3.10.2",
-    "mqtt": "^5.16.1",
+    "mqtt": "^5.17.0",
     "patch-package": "8.0.1",
+    "saxes": "^6.0.0",
+    "sharp": "0.35.6",
     "three": "^0.173.0",
     "xml2js": "^0.6.2"
   },
