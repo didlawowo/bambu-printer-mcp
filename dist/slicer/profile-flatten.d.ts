@@ -23,6 +23,7 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
+import { type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 export type ProfileKind = "machine" | "process" | "filament";
 export interface FlattenedProfiles {
     machinePath: string;
@@ -56,14 +57,14 @@ export interface FlattenOptions {
     /** Vendor subdir under profilesRoot. Currently only "BBL" supported. */
     vendor?: string;
     /**
-     * Override for installed nozzle flow type. The printer reports this on
-     * boot from its physical nozzle scan; both nozzles always match (you
-     * can't mix Standard + High Flow, just like you can't mix 0.2 + 0.4).
+     * Primary extruder flow. H3C's interchangeable hotends are independent
+     * of this setting and have their own per-filament map.
      * If omitted we use `default_nozzle_volume_type` from the profile tree
      * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
      * nozzles are installed.
      */
-    nozzleVolumeType?: "Standard" | "High Flow";
+    nozzleVolumeType?: StudioFlow;
+    filamentNozzles?: FilamentNozzle[];
     /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
     bedType?: string;
     /** Actual input configs, including user overrides on top of BBL parents. */
@@ -84,11 +85,47 @@ export interface FlattenOptions {
         wipe_tower_y?: unknown;
     };
 }
+interface IndexedProfile {
+    filePath: string;
+    data: Record<string, unknown>;
+}
+/** Name index plus unreadable JSON files, reported when a name is missing. */
+type NameIndex = Map<string, IndexedProfile> & {
+    malformed?: string[];
+};
+export declare function flattenByName(leafName: string, index: NameIndex, visiting?: Set<string>, memo?: Map<string, Record<string, unknown>>): Record<string, unknown>;
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export declare function resolveBblMachineProfile(profilesRoot: string, machineLeaf: string): Promise<Record<string, unknown>>;
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export declare function resolveBblFilamentProfile(profilesRoot: string, filamentName: string): Promise<Record<string, unknown>>;
+/**
+ * The H3C has a separate hotend for 2.85 mm TPU. TPU thicker than 2.5 mm prints only
+ * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
+ * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
+ */
+export declare function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void;
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
 /** BambuStudio's built-in filament_colour default. */
 export declare const DEFAULT_FILAMENT_COLOUR = "#00AE42";
+/**
+ * A designer project_settings.config carries flush_volumes_matrix (N*N) and
+ * flush_volumes_vector (2*N) sized for its own filament count. When reused as a
+ * process template for a different number of filaments (e.g. a 2-colour plate
+ * using a 1-colour project template), Bambu Studio rejects the mismatched size.
+ */
+/**
+ * Merge caller/custom positional filament colours with a 3MF project's embedded
+ * filament_colour list:
+ * - When a single profile was expanded across a multi-slot project, expand a
+ *   single colour entry alongside it so length matches targetCount.
+ * - For mixed [custom, null] entries (where null slots carry undefined), keep
+ *   each custom colour and fall back per slot to the project's colour.
+ */
+export declare function resolveFilamentColoursForBundle(optionColours: (string | undefined)[] | undefined, projectColours: string[] | undefined, targetCount: number, expandedFromSingle?: boolean): (string | undefined)[] | undefined;
+export declare function stripMismatchedFlushVolumes(processFlat: Record<string, unknown>, filamentCount: number): boolean;
 /**
  * Flatten the leaf profiles, post-process for CLI, and write to temp files.
  *
@@ -102,3 +139,4 @@ export declare function flattenForCli(opts: FlattenOptions): Promise<FlattenedPr
  * Override via BAMBU_PROFILES_ROOT env.
  */
 export declare function detectProfilesRoot(slicerPath?: string, slicerType?: string): string;
+export {};

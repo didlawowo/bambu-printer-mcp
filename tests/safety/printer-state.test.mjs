@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { BambuImplementation } from '../../dist/printers/bambu.js';
-import { externalStorageState } from '../../dist/safety/printer-state.js';
+import { BambuImplementation, TolerantBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
+import { externalStorageState, mqttSignatureRequired } from '../../dist/safety/printer-state.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -20,6 +20,55 @@ test('safety status uses fresh printer report, not configured serial model', asy
 });
 
 const safety = await import('../../dist/safety/printer-state.js');
+
+test('idle P2S fresh safety requests work with a printer that ignores numeric sequence IDs', async () => {
+  const printer = new EventEmitter();
+  const requests = [];
+  printer.publish = async payload => {
+    const request = JSON.parse(JSON.stringify(payload));
+    const body = Object.values(request)[0];
+    requests.push(body);
+    // Contributor-reported P2S firmware 01.03.00.00 behavior, at the MQTT boundary.
+    if (typeof body.sequence_id !== 'string') return;
+    const response = request.pushing
+      ? { print: { command: 'push_status', gcode_state: 'IDLE', print_error: 0, hms: [], nozzle_diameter: '0.4', nozzle_type: 'hardened_steel' } }
+      : { info: { command: 'get_version', module: [{ name: 'ota', sn: '22ETEST' }] } };
+    queueMicrotask(() => printer.emit('rawMessage', 'device/22ETEST/report', Buffer.from(JSON.stringify(response))));
+  };
+  const status = await safety.readFreshPrinterStatus(printer, '22ETEST', 1000);
+  assert.equal(status.model, 'p2s');
+  assert.equal(status.status, 'IDLE');
+  assert.equal(status.observation.identitySource, 'module-serial');
+  assert.deepEqual(requests.map(request => request.command), ['pushall', 'get_version']);
+  for (const request of requests) assert.match(request.sequence_id, /^[0-9]+$/);
+  assert.equal(printer.listenerCount('rawMessage'), 0);
+});
+
+test('TolerantBambuClient normalizes numeric MQTT sequence_id payloads to strings for unpatched installs (#182)', async () => {
+  const client = new TolerantBambuClient({ host: '127.0.0.1', serialNumber: '22ETEST', accessToken: 'fake' });
+  const sent = [];
+  client.mqttClient = {
+    publish(topic, payload, cb) {
+      sent.push({ topic, payload });
+      cb?.();
+    },
+  };
+  const numericPushAll = { pushing: { sequence_id: 1, command: 'pushall' } };
+  await client.publish(numericPushAll);
+  assert.equal(numericPushAll.pushing.sequence_id, 1, 'input payload is not mutated');
+  await client.publish(JSON.stringify({ info: { sequence_id: 2, command: 'get_version' } }));
+  const stringCmd = { print: { sequence_id: '3', command: 'gcode_line', param: 'M105\n' } };
+  assert.equal(normalizeMqttSequenceIds(stringCmd), stringCmd, 'already-string payloads are returned untouched');
+  await client.publish(stringCmd);
+
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.map(entry => entry.topic), ['device/22ETEST/request', 'device/22ETEST/request', 'device/22ETEST/request']);
+  const parsed = sent.map(entry => JSON.parse(entry.payload));
+  assert.strictEqual(parsed[0].pushing.sequence_id, '1');
+  assert.strictEqual(parsed[1].info.sequence_id, '2');
+  assert.strictEqual(parsed[2].print.sequence_id, '3');
+});
+
 const fresh = (raw = {}, extra = {}) => ({
   connected: true, model: 'P1S', serial: '01PTEST', status:'IDLE',
   raw: { model_id:'C12', gcode_state:'IDLE', print_error:0, hms:[], nozzle_diameter:'0.4', nozzle_type:'hardened_steel', ...raw },
@@ -98,8 +147,8 @@ test('stock nozzles without an identity chip pass bit 0 while abnormal, unknown 
   // The file-to-hardware comparison is unchanged.
   assert.throws(() => check(h2dReport({diameter:0.6}), job), /nozzle 0 diameter/i);
   assert.throws(() => check(h2dReport({type:'HS00'}), job), /nozzle 0 type/i);
-  // Bits 1-2 are abnormal or unknown regardless of the chip.
-  for (const stat of [2, 3, 4, 5, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // Abnormal states and unknown without the unreliable bit remain blocked on H2D.
+  for (const stat of [2, 3, 4, 6, 7]) assert.throws(() => check(h2dReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
   // A chipped nozzle whose information is unreliable must be refreshed first.
   for (const sn of ['B0123456789', '', undefined]) {
     assert.throws(() => check(h2dReport({sn}), job), /nozzle 0 information is unreliable; refresh/, `sn ${sn}`);
@@ -107,6 +156,71 @@ test('stock nozzles without an identity chip pass bit 0 while abnormal, unknown 
   }
   assert.deepEqual(safety.unchippedNozzles(h2dReport({stat:0}).raw), [1]);
   assert.deepEqual(safety.unchippedNozzles({}), []);
+});
+// A stock H2S (OTA 01.02.00.00, TH 02.00.19.36) reports its chipless HS01
+// nozzle as unreliable + unknown, stat 5, also right after the nozzle is
+// confirmed on the touchscreen.
+test('an H2S chipless nozzle reporting stat 5 passes configured checks while other unknown states block', () => {
+  const h2sReport = (overrides = {}) => fresh({model_id:'O1S', nozzle_diameter:'0.4', nozzle_type:'HS01', device:{nozzle:{exist:1, src_id:0, state:4096, tar_id:0, info:[
+    {id:0, diameter:0.4, type:'HS01', sn:'N/A', stat:5, color_m:'00000000', fila_id:'', tm:0, wear:0, ...overrides},
+  ]}}});
+  const job = req({model:'h2s', nozzleDiameters:[0.4], nozzleTypes:['hardened_steel'], nozzleFlows:['standard'], verifyMaterials:false});
+  assert.doesNotThrow(() => check(h2sReport(), job));
+  assert.deepEqual(safety.unchippedNozzles(h2sReport().raw), [0]);
+  assert.throws(() => check(h2sReport({type:'HH01'}), job), /flow variant/i);
+  for (const stat of [13, 5.5, -1]) assert.throws(() => check(h2sReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // The file-to-hardware comparison still runs.
+  assert.throws(() => check(h2sReport({diameter:0.6}), job), /nozzle 0 diameter/i);
+  assert.throws(() => check(h2sReport({type:'HS00'}), job), /nozzle 0 type/i);
+  // A chipped nozzle reporting unknown still blocks.
+  for (const sn of ['B0123456789', '', undefined]) assert.throws(() => check(h2sReport({sn}), job), /unreliable, abnormal or unknown/, `sn ${sn}`);
+  // Abnormal, and unknown without the unreliable bit, still block without a chip.
+  for (const stat of [2, 3, 4, 6, 7]) assert.throws(() => check(h2sReport({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+});
+// Issue #187: a stock H2D on firmware 01.03.00.00 reports both chipless HS01
+// nozzles as unreliable + unknown, stat 5, with sn "N/A".
+test('an H2D chipless nozzle reporting stat 5 passes configured checks while other models and abnormal/chipped states block', () => {
+  const h2dStat5 = (nozzle0Overrides = {}, nozzle1Overrides = {}, rawOverrides = {}) => fresh({
+    model_id: 'O1D', nozzle_diameter: undefined,
+    device: {nozzle: {exist: 3, hc: 0, src_id: 0, state: 4096, tar_id: 0, info: [
+      {id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle0Overrides},
+      {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5, ...nozzle1Overrides},
+    ]}},
+    ...rawOverrides,
+  });
+  const job = req({model: 'h2d', nozzleDiameters: [0.4, 0.4], nozzleTypes: ['hardened_steel', 'hardened_steel'], nozzleFlows: ['standard', 'standard'], verifyMaterials: false});
+  assert.doesNotThrow(() => check(h2dStat5(), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5().raw), [0, 1]);
+  // Mixed chipped (stat 0) and unchipped (stat 5) nozzles also pass and report only the unchipped index.
+  assert.doesNotThrow(() => check(h2dStat5({sn: 'B0123456789', stat: 0}), job));
+  assert.deepEqual(safety.unchippedNozzles(h2dStat5({sn: 'B0123456789', stat: 0}).raw), [1]);
+  // Configured diameter, type, and flow comparisons still run on both nozzles.
+  assert.throws(() => check(h2dStat5({diameter: 0.6}), job), /nozzle 0 diameter/i);
+  assert.throws(() => check(h2dStat5({}, {diameter: 0.6}), job), /nozzle 1 diameter/i);
+  assert.throws(() => check(h2dStat5({type: 'HS00'}), job), /nozzle 0 type/i);
+  assert.throws(() => check(h2dStat5({type: 'HH01'}), job), /flow variant/i);
+  // Higher bits, abnormal states, unknown without unreliable bit, and non-integers still block.
+  for (const stat of [2, 3, 4, 6, 7, 13, 5.5, -1]) assert.throws(() => check(h2dStat5({stat}), job), /unreliable, abnormal or unknown/, `stat ${stat}`);
+  // A chipped or missing-serial nozzle reporting stat 5 still blocks.
+  for (const sn of ['B0123456789', '', undefined]) assert.throws(() => check(h2dStat5({sn}), job), /unreliable, abnormal or unknown/, `sn ${sn}`);
+  // Fresh observed identity mismatch still rejects.
+  assert.throws(() => check(h2dStat5({}, {}, {model_id: 'O1E'}), job), /model|identity/i);
+  // Models without hardware evidence for stat 5 (H2D Pro, H2C, X2D, P1S) remain blocked.
+  for (const [model, model_id, dual] of [['h2dpro', 'O1E', true], ['h2c', 'O1C2', true], ['x2d', 'N6', true], ['p1s', 'C12', false]]) {
+    const info = dual
+      ? [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}, {id: 1, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}]
+      : [{id: 0, diameter: 0.4, type: 'HS01', sn: 'N/A', stat: 5}];
+    const otherJob = req({
+      model,
+      nozzleDiameters: dual ? [0.4, 0.4] : [0.4],
+      nozzleTypes: dual ? ['hardened_steel', 'hardened_steel'] : ['hardened_steel'],
+      nozzleFlows: dual ? ['standard', 'standard'] : ['standard'],
+      verifyMaterials: false,
+    });
+    assert.throws(() => check(fresh({model_id, nozzle_diameter: undefined, device: {nozzle: {info}}}), otherJob), /unreliable, abnormal or unknown/, model);
+  }
+  // Dual-nozzle manual heating remains blocked even with accepted stat 5 nozzles.
+  assert.throws(() => safety.manualHeatingRequirements(h2dStat5(), 'h2d', 0.4, 'PLA'), /multi.nozzle|sliced|active/i);
 });
 test('rejects busy, failed, missing or unknown states while allowing IDLE and FINISH', () => {
   for(const gcode_state of ['RUNNING','PAUSE','PREPARE','SLICING','FAILED','OFFLINE','UNKNOWN',undefined]) assert.throws(() => check(fresh({gcode_state})), /state|idle/i);
@@ -131,6 +245,11 @@ test('manual non-RFID spool declaration is allowed but reported material contrad
   assert.doesNotThrow(() => check(fresh({ams:{ams:[{id:'0',tray:[{id:'0'}]}]}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({vt_tray:{id:'254',tray_type:'PETG'}})), /material/i);
   assert.throws(() => check(fresh(),req({materials:[]})), /material/i);
+  const reread = structuredClone(ams);
+  reread.ams[0].tray[0].tag_uid = '0102030405060708';
+  assert.throws(() => check(fresh({ams:{...reread,tray_reading_bits:'0',tray_read_done_bits:'0'}}),req({useAMS:true,amsMapping:[0]})), /still reading AMS slot 0/);
+  assert.throws(() => check(fresh({ams:{...ams,tray_reading_bits:'1'}}),req({useAMS:true,amsMapping:[0]})), /still reading AMS slot 0/);
+  assert.doesNotThrow(() => check(fresh({ams:{...ams,tray_reading_bits:'2'}}),req({useAMS:true,amsMapping:[0]})));
   assert.throws(() => check(fresh({ams:{...ams,tray_exist_bits:'2'}}),req({useAMS:true,amsMapping:[0]})), /empty|present|slot/i);
 });
 test('reported spool temperature ranges constrain results and malformed ranges reject', () => {
@@ -163,10 +282,29 @@ test('fresh read fails on disconnect or publish failure, and bounds hung request
   await assert.rejects(safety.readFreshPrinterStatus(hung,'01PTEST',20),/fresh|timed out/i);
 });
 
+test('a placeholder cannot hide an RFID read and the global HT sensor still counts', () => {
+  const tagged = {id:'0', tray_type:'PLA', tag_uid:'0102030405060708'};
+  const zero = req({useAMS:true,amsMapping:[0]});
+  for (const tray of [[{id:'',tray_type:'PLA'},tagged],[{id:null,tray_type:'PLA'},tagged]]) {
+    const report = {tray_read_done_bits:'0',ams:[{id:'0',tray}]};
+    assert.throws(() => check(fresh({ams:report}),zero), /still reading AMS slot 0/);
+    assert.doesNotThrow(() => check(fresh({ams:{...report,tray_read_done_bits:'1'}}),zero));
+  }
+  const ht = {ams:[{id:'128',tray:[tagged]}]}, pick = req({useAMS:true,amsMapping:[128]});
+  assert.throws(() => check(fresh({ams:{...ht,tray_exist_bits:'0'}}),pick), /reported empty/);
+  assert.doesNotThrow(() => check(fresh({ams:{...ht,tray_exist_bits:'10000'}}),pick));
+});
 test('AMS HT slot128 is addressed as unit128 slot0, preserving its material check', () => {
   const reported = {ams:[{id:'128',tray:[{id:'0',tray_type:'PLA'}]}]};
   assert.doesNotThrow(() => check(fresh({ams:reported}),req({useAMS:true,amsMapping:[128]})));
   assert.throws(() => check(fresh({ams:reported}),req({materials:['PETG'],useAMS:true,amsMapping:[128]})),/material/i);
+});
+test('a second AMS HT (tray 129) is its own unit 129, slot 0, as Bambu Studio maps it', () => {
+  // Bambu Studio 02.08.02.61 DevFilaSystem.cpp:367-368: an AMS-HT's tray index is its unit id; its one slot is 0.
+  const reported = {ams:[{id:'128',tray:[{id:'0',tray_type:'PLA'}]},{id:'129',tray:[{id:'0',tray_type:'PETG',}],tray_exist_bits:'1'}]};
+  assert.doesNotThrow(() => check(fresh({ams:reported}),req({materials:['PETG'],useAMS:true,amsMapping:[129]})));
+  assert.throws(() => check(fresh({ams:reported}),req({materials:['PLA'],useAMS:true,amsMapping:[129]})),/material/i);
+  assert.throws(() => check(fresh({ams:{ams:[{id:'129',tray:[{id:'0',tray_type:'PETG'}],tray_exist_bits:'0'}]}}),req({materials:['PETG'],useAMS:true,amsMapping:[129]})),/empty/i);
 });
 test('known dual-nozzle printers reject a scalar legacy report that cannot establish both nozzles', () => {
   assert.throws(() => check(fresh({model_id:'O1D'}),req({model:'h2d'})),/nozzle|ambiguous/i);
@@ -260,6 +398,116 @@ test('official H2C and H2D Pro returned serials agree with declared identity and
   }
 });
 
+// N10 and 32X come from Bambu Studio resources/printers/N10.json. Keep both report paths covered.
+test('a fresh H3C report resolves to the rack printer and cannot authorize a different model', async () => {
+  for (const [label, message, expectedSource] of [
+    ['model id', p => p.pushing && {print:{command:'push_status',model_id:'N10',gcode_state:'IDLE',print_error:0,hms:[]}}, 'report'],
+    ['returned serial', p => p.pushing ? {print:{command:'push_status',gcode_state:'IDLE',print_error:0,hms:[]}} : {info:{command:'get_version',module:[{name:'ota',sn:'32XTEST'}]}}, 'module-serial'],
+  ]) {
+    const printer = new EventEmitter();
+    printer.publish = async payload => {
+      const reply = message(payload);
+      if (reply) printer.emit('rawMessage','device/32XTEST/report',Buffer.from(JSON.stringify(reply)));
+    };
+    const status = await safety.readFreshPrinterStatus(printer,'32XTEST',50);
+    assert.equal(status.model,'h3c',label);
+    assert.equal(status.observation.identitySource,expectedSource,label);
+    assert.equal(check(status,req({model:'h3c',nozzleDiameters:[],verifyMaterials:false})).model,'h3c');
+    for (const model of ['p1s','h2c','h2d','x2d']) {
+      assert.throws(() => check(status,req({model,nozzleDiameters:[],verifyMaterials:false})),/model identity mismatch/i,`${label} as ${model}`);
+    }
+    for (const model of ['p1s','h3c']) {
+      assert.throws(() => safety.manualHeatingRequirements(status,model,0.4,'PLA'),/manual heating/i,label);
+    }
+  }
+});
+test('H3C identity still rejects contradictions with H2C, P1S and other serials', () => {
+  for (const [raw, extra] of [
+    [{model_id:'N10',modules:[{name:'ota',sn:'31BTEST'}]},{serial:'31BTEST'}],
+    [{model_id:'N10',model:'H2C'},{}],
+    [{model_id:'O1C2',modules:[{name:'ota',sn:'32XTEST'}]},{serial:'32XTEST'}],
+    [{model_id:'C12',modules:[{name:'ota',sn:'32XTEST'}]},{serial:'32XTEST'}],
+  ]) {
+    assert.throws(() => check(fresh(raw,extra),req({model:'h2c',nozzleDiameters:[],verifyMaterials:false})),/contradictory/i,JSON.stringify(raw));
+  }
+  assert.throws(() => check(fresh({model_id:'N10-V2'})),/model|identity/i,'a subseries label is not substituted for the published model_id');
+});
+test('H3C has independent limits without dual-nozzle or model-alias fallbacks', async () => {
+  const limits = await import('../../dist/safety/limits.js');
+  const statusOnly = await import('../../dist/safety/status-only-models.js');
+  assert.equal(limits.normalizeModel('h3c'),'h3c');
+  assert.equal(limits.normalizeModel('Bambu Lab H3C'),'h3c');
+  assert.deepEqual(limits.MACHINE_LIMITS.h3c,{nozzle:350,bed:120,chamber:65,volume:[330,320,325]});
+  assert.equal(limits.DUAL_NOZZLE_MODELS.has('h3c'),false);
+  assert.equal(limits.isDualNozzleModel('h3c'),false);
+  assert.equal(Object.hasOwn(limits.ACCEPTED_FILE_MODELS,'h3c'),false);
+  assert.equal(safety.CANCELLED_JOB_MODELS.has('h3c'),true);
+  assert.equal(safety.MODEL_IDS.N10,'H3C');
+  assert.equal(safety.SERIAL_MODELS['32X'],'H3C');
+  for (const component of ['nozzle','bed','chamber']) {
+    assert.throws(() => limits.validateTemperature(component,limits.MACHINE_LIMITS.h3c[component]+1,'h3c',['PLA']),/hardware limit/i);
+  }
+  assert.equal(statusOnly.statusOnlyModel('N10'),undefined);
+  assert.equal(statusOnly.statusOnlyModel('Bambu Lab H3C'),undefined);
+  assert.equal(statusOnly.statusOnlyModelFromSerial('32xtest'),undefined);
+  for (const other of ['O1C2','H2C','N6','C12','',undefined,'N10-V2']) assert.equal(statusOnly.statusOnlyModel(other),undefined,String(other));
+  for (const serial of ['31BTEST','239TEST','20PTEST']) assert.equal(statusOnly.statusOnlyModelFromSerial(serial),undefined,serial);
+});
+
+// The P3C is recognised for status only (src/safety/status-only-models.ts). Synthetic reports: model id N11 and serial
+// prefix 331 come from Bambu Studio 23a33758 resources/printers/N11.json, not from a captured P3C report.
+test('a fresh P3C report resolves to its status-only identity instead of timing out', async () => {
+  for (const [label, message, expectedSource] of [
+    ['model id', p => p.pushing && {print:{command:'push_status',model_id:'N11',gcode_state:'IDLE',print_error:0,hms:[]}}, 'report'],
+    ['returned serial', p => p.pushing ? {print:{command:'push_status',gcode_state:'IDLE',print_error:0,hms:[]}} : {info:{command:'get_version',module:[{name:'ota',sn:'331TEST'}]}}, 'module-serial'],
+  ]) {
+    const printer = new EventEmitter();
+    printer.publish = async payload => {
+      const reply = message(payload);
+      if (reply) printer.emit('rawMessage','device/331TEST/report',Buffer.from(JSON.stringify(reply)));
+    };
+    const status = await safety.readFreshPrinterStatus(printer,'331TEST',50);
+    assert.equal(status.model,'p3c',label);
+    assert.equal(status.observation.identitySource,expectedSource,label);
+    for (const model of ['p1s','h2c','h2d','x2d']) {
+      assert.throws(() => check(status,req({model,serial:'331TEST',nozzleDiameters:[],verifyMaterials:false})),/Bambu Lab P3C.*status only/i,`${label} as ${model}`);
+    }
+    assert.throws(() => safety.manualHeatingRequirements(status,'p1s',0.4,'PLA'),/Bambu Lab P3C.*status only/i,label);
+  }
+});
+test('P3C identity still rejects contradictions with H2C, P1S and other serials', () => {
+  for (const [raw, extra] of [
+    [{model_id:'N11',modules:[{name:'ota',sn:'31BTEST'}]},{serial:'31BTEST'}],
+    [{model_id:'N11',model:'H2C'},{}],
+    [{model_id:'O1C2',modules:[{name:'ota',sn:'331TEST'}]},{serial:'331TEST'}],
+    [{model_id:'C12',modules:[{name:'ota',sn:'331TEST'}]},{serial:'331TEST'}],
+  ]) {
+    assert.throws(() => check(fresh(raw,extra),req({model:'h2c',nozzleDiameters:[],verifyMaterials:false})),/contradictory/i,JSON.stringify(raw));
+  }
+  assert.throws(() => check(fresh({model_id:'N11-V2'})),/model|identity/i,'a subseries label is not substituted for the published model_id');
+});
+test('the P3C stays out of every printable model, limit and route table', async () => {
+  const limits = await import('../../dist/safety/limits.js');
+  const statusOnly = await import('../../dist/safety/status-only-models.js');
+  assert.equal(limits.normalizeModel('p3c'),undefined);
+  assert.equal(limits.normalizeModel('Bambu Lab P3C'),undefined);
+  assert.equal(Object.hasOwn(limits.MACHINE_LIMITS,'p3c'),false);
+  assert.equal(limits.DUAL_NOZZLE_MODELS.has('p3c'),false);
+  assert.equal(limits.isDualNozzleModel('p3c'),false);
+  assert.equal(Object.hasOwn(limits.ACCEPTED_FILE_MODELS,'p3c'),false);
+  assert.equal(safety.CANCELLED_JOB_MODELS.has('p3c'),false);
+  assert.equal(Object.hasOwn(safety.MODEL_IDS,'N11'),false,'setup/discovery model ids stay bambu_model values');
+  assert.equal(Object.hasOwn(safety.SERIAL_MODELS,'331'),false,'setup/discovery serial prefixes stay bambu_model values');
+  for (const component of ['nozzle','bed','chamber']) {
+    assert.throws(() => limits.validateTemperature(component,50,'p3c',['PLA']),/Unknown printer model/i);
+  }
+  assert.equal(statusOnly.statusOnlyModel('N11'),'p3c');
+  assert.equal(statusOnly.statusOnlyModel('Bambu Lab P3C'),'p3c');
+  assert.equal(statusOnly.statusOnlyModelFromSerial('331test'),'p3c');
+  for (const other of ['O1C2','H2C','N6','C12','',undefined,'N11-V2']) assert.equal(statusOnly.statusOnlyModel(other),undefined,String(other));
+  for (const serial of ['31BTEST','239TEST','20PTEST']) assert.equal(statusOnly.statusOnlyModelFromSerial(serial),undefined,serial);
+});
+
 // Dual-nozzle printers report one virtual external slot per nozzle, numbered as Bambu
 // Studio's VIRTUAL_TRAY_MAIN_ID (255, right/main) and VIRTUAL_TRAY_DEPUTY_ID (254, left/deputy).
 const dualNozzleInfo={nozzle:{info:[{id:0,diameter:0.4,type:'HH01',stat:0},{id:1,diameter:0.4,type:'HH01',stat:0}]}};
@@ -310,6 +558,26 @@ test('single-nozzle printers still reject tray 255 and two external spool report
   assert.throws(() => check(fresh({vir_slot:[{id:'254',tray_type:'PLA'},{id:'255',tray_type:'PLA'}]})),/ambiguous/i);
   assert.doesNotThrow(() => check(fresh({vir_slot:[{id:'254',tray_type:'PLA'}]})));
 });
+// X1C firmware 01.12.00.00 printing from the external spool (AMS also attached) reports its one vir_slot as
+// id 255 (ams_id 255, slot_id 0, also vt_tray.id 255) while ams.tray_now is 254.
+const x1cSerial='00M000000000000';
+const x1c=(vir_slot)=>fresh({model_id:'BL-P001',modules:[{name:'ota',sn:x1cSerial}],ams:{tray_now:'254'},
+  vt_tray:{id:'255',tray_type:'TPU'},ams_id:255,slot_id:0,tray_id:254,vir_slot},{model:'X1C',serial:x1cSerial});
+const x1cReq=(extra={})=>req({model:'x1c',materials:['TPU'],usedFilamentPositions:[0],requireLoadedFilament:true,...extra});
+test('single-nozzle X1C accepts its one external slot reported as 255 for external spool 254', () => {
+  const result=check(x1c([{id:'255',tray_type:'TPU',nozzle_temp_min:'200',nozzle_temp_max:'250'}]),x1cReq());
+  assert.equal(result.model,'x1c');
+  assert.deepEqual(result.filaments.map(({trayIndex,material})=>({trayIndex,material})),[{trayIndex:254,material:'TPU'}]);
+  // The slot's reported material is still compared with the job.
+  assert.throws(() => check(x1c([{id:'255',tray_type:'PLA'}]),x1cReq()),/PLA.*contradicts/);
+  // Explicit tray 255 stays rejected on single-nozzle printers.
+  assert.throws(() => check(x1c([{id:'255',tray_type:'TPU'}]),x1cReq({useAMS:true,amsMapping:[255],requireLoadedFilament:false})),/mapping/i);
+});
+test('single-nozzle X1C still rejects two external slot reports', () => {
+  for(const slots of [[{id:'254',tray_type:'TPU'},{id:'255',tray_type:'TPU'}],[{id:'255',tray_type:'TPU'},{id:'255',tray_type:'TPU'}]]) {
+    assert.throws(() => check(x1c(slots),x1cReq()),/External spool report is ambiguous/);
+  }
+});
 
 // X2D re-raises this camera entry (serious level) at every boot. Bambu lists it for
 // the X2D with empty text, so its screen, Studio and Handy never show it.
@@ -336,9 +604,28 @@ test('a code Bambu hides for this model is a notice; documented, fatal, unlisted
   const h2c = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '31BTEST' }], hms }, { serial: '31BTEST' });
   const h2cRequirements = req({ model: 'h2c', nozzleDiameters: [], verifyMaterials: false });
   assert.doesNotThrow(() => check(h2c([{ attr: 83887616, code: 0x20005 }, { attr: 83887616, code: 0x20006 }]), h2cRequirements));
-  assert.throws(() => check(h2c([hiddenCamera]), h2cRequirements), /HMS 0500-0600-0002-0070/, 'hidden on X2D only');
-  // The table follows the observed serial prefix, as Bambu Studio selects it.
-  assert.deepEqual(safety.hiddenHmsNotices({ hms: [hiddenCamera] }, '31BTEST', 'h2c'), []);
+  // 0500-0100-0002-000B is hidden on X2D (20P) only; H2C and P2S still block on it.
+  const x2dOnly = { attr: 0x05000100, code: 0x0002000b };
+  assert.doesNotThrow(() => check(x2dStatus([x2dOnly]), x2dRequirements));
+  assert.throws(() => check(h2c([x2dOnly]), h2cRequirements), /HMS 0500-0100-0002-000B/, 'hidden on X2D only');
+  assert.deepEqual(safety.hiddenHmsNotices({ modules: [{ name: 'ota', sn: '31BTEST' }], hms: [x2dOnly] }, '31BTEST', 'h2c'), []);
+  // P2S (#242 boot-time camera 0500-0600-0002-0070 and #206 Wi-Fi reconnect 0500-0200-0003-000A) pass on verified 22E,
+  // while foreign hidden codes (H2C 0500-0600-0002-0006, H3C 0300-0900-0003-000C), documented, and fatal codes still block.
+  const p2s = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '22ETEST' }], hms }, { serial: '22ETEST' });
+  const p2sRequirements = req({ model: 'p2s', nozzleDiameters: [], verifyMaterials: false });
+  const p2sWifi = { attr: 0x05000200, code: 0x0003000a };
+  assert.doesNotThrow(() => check(p2s([hiddenCamera, p2sWifi]), p2sRequirements));
+  assert.deepEqual(safety.hiddenHmsNotices(p2s([hiddenCamera, p2sWifi]).raw, '22ETEST', 'p2s'), ['HMS 0500-0600-0002-0070', 'HMS 0500-0200-0003-000A']);
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x20006 }]), p2sRequirements), /HMS 0500-0600-0002-0006/, 'H2C-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 0x03000900, code: 0x0003000c }]), p2sRequirements), /HMS 0300-0900-0003-000C/, 'H3C-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x10070 }]), p2sRequirements), /HMS 0500-0600-0001-0070/, 'fatal level stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x20002 }]), p2sRequirements), /HMS 0500-0600-0002-0002/, 'documented fault stays blocked on P2S');
+  assert.throws(() => check(fresh({ model_id: undefined, model: 'P2S', hms: [hiddenCamera] }, { serial: '22ETEST', observedSerial: '22ETEST' }), p2sRequirements), /HMS 0500-0600-0002-0070/, 'P2S without returned serial cannot downgrade');
+  // H3C (32X) hidden code passes on verified 32X and stays blocked on P2S.
+  const h3c = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '32XTEST' }], hms }, { serial: '32XTEST' });
+  const h3cRequirements = req({ model: 'h3c', nozzleDiameters: [], verifyMaterials: false });
+  assert.doesNotThrow(() => check(h3c([{ attr: 0x03000900, code: 0x0003000c }]), h3cRequirements));
+  assert.deepEqual(safety.hiddenHmsNotices(h3c([{ attr: 0x03000900, code: 0x0003000c }]).raw, '32XTEST', 'h3c'), ['HMS 0300-0900-0003-000C']);
   assert.throws(() => check(x2dStatus([{ attr: 83887616 }]), x2dRequirements), /HMS errors;/, 'malformed entry');
 });
 
@@ -379,4 +666,53 @@ test('external storage state follows Bambu Studio: sdcard, then home_flag bits 8
     [{ home_flag: 0x100, aux: 'zz', ...np }, 'normal'],
     [{ home_flag: 0, aux: 'FFFFFFFFFFFF1000', ...np }, 'normal'],
   ]) assert.equal(externalStorageState(raw), expected, JSON.stringify(raw));
+});
+
+test('mqttSignatureRequired reads raw.fun bit 29 (0x20000000) across 64-bit hex strings', () => {
+  for (const [raw, expected] of [
+    [undefined, undefined],
+    [{}, undefined],
+    [{ fun: '' }, undefined],
+    [{ fun: '   ' }, undefined],
+    [{ fun: 'not-hex' }, undefined],
+    [{ fun: 0x20000000 }, undefined],
+    // Live X2D firmware 01.03.00.00 with Bambu Handy/cloud enabled (LAN Only off): bit 29 = 1.
+    [{ fun: '44029FD1B30F9CB7' }, true],
+    // Live X2D in LAN Only + Developer Mode (tests/native.test.mjs): bit 29 = 0.
+    [{ fun: '40029FD1930F9CB7' }, false],
+    // 48-bit X1/H2 style fun strings with bit 29 set vs cleared.
+    [{ fun: '3EC1AFFF9CFF' }, true],
+    [{ fun: '3EC18FFF9CFF' }, false],
+    [{ fun: ' 0x20000000 ' }, true],
+    [{ fun: '0x0' }, false],
+  ]) assert.equal(mqttSignatureRequired(raw), expected, JSON.stringify(raw));
+});
+
+test('getStatus surfaces mqttSignatureRequired only when raw.fun is a valid hex string', async () => {
+  const makeStatus = async fun => {
+    const printer = new EventEmitter();
+    printer.data = { model: 'X2D', gcode_state: 'IDLE', ...(fun !== undefined ? { fun } : {}) };
+    printer.publish = async () => {};
+    const impl = new BambuImplementation();
+    impl.getPrinter = async () => printer;
+    impl.printerStore.waitForInitialReport = async () => printer.data;
+    return impl.getStatus('mock', '20PTEST', 'fake');
+  };
+  const cloudX2d = await makeStatus('44029FD1B30F9CB7');
+  assert.equal(cloudX2d.mqttSignatureRequired, true);
+  const devX2d = await makeStatus('40029FD1930F9CB7');
+  assert.equal(devX2d.mqttSignatureRequired, false);
+  const noFun = await makeStatus(undefined);
+  assert.equal('mqttSignatureRequired' in noFun, false);
+});
+
+test('HT dispatch reads the shared mask when the single-tray unit has no mask of its own', () => {
+  const unit = {id:'128',tray:[{id:'0',tray_type:'PLA'}]};
+  const validate = (bits) => check(fresh({ams:{tray_exist_bits:bits,ams:[unit]}}),req({useAMS:true,amsMapping:[128]}));
+  assert.throws(()=>validate('1'),/reported empty/);
+  assert.doesNotThrow(()=>validate('10000'));
+  unit.tray_exist_bits = '0';
+  assert.throws(()=>validate('10000'),/reported empty/);
+  unit.tray_exist_bits = '1';
+  assert.doesNotThrow(()=>validate('0'));
 });

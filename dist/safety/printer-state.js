@@ -1,40 +1,60 @@
+import { PrinterRefusal } from "../refusal.js";
+import { studioDownloadedText } from "../studio-hms-text.js";
+import { h3cManualFeedRefusal } from "../ams-rack.js";
+import { h3cFeeds } from "./h3c.js";
+import { checkExpectedSpool } from "./expected-spools.js";
+import { reportedAt, trayIdNumber, trayPresent, trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
-import { GetVersionCommand, PushAllCommand } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
+import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
 const MAX_REPORT_AGE_MS = 15000;
-const MODEL_IDS = {
-    O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
+let freshStatusSequence = 0;
+export const MODEL_IDS = {
+    N10: "H3C", O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
     N2S: "A1", A1M: "A1 Mini", C11: "P1P", C12: "P1S", C13: "X1E", "BL-P001": "X1C", "BL-P002": "X1",
 };
 export const SERIAL_MODELS = {
-    "093": "H2S", "094": "H2D", "31B": "H2C", "239": "H2D Pro", "20P": "X2D",
+    "32X": "H3C", "093": "H2S", "094": "H2D", "31B": "H2C", "239": "H2D Pro", "20P": "X2D",
     "00M": "X1C", "00W": "X1", "03W": "X1E", "01S": "P1P", "01P": "P1S", "22E": "P2S", "039": "A1", "030": "A1 Mini",
 };
 function object(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
 }
+/**
+ * A reported model id or name as this server's model value. A status-only printer (status-only-models.ts) resolves
+ * to its own value, so it is named and refused rather than unknown; it never becomes a printable model.
+ */
+function reportedModel(value) {
+    return normalizeModel(MODEL_IDS[value.trim().toUpperCase()] ?? value) ?? statusOnlyModel(value);
+}
 function observedIdentity(raw, configuredSerial) {
     const recognizedModelFromModelId = typeof raw.model_id === "string" && raw.model_id.trim()
-        ? normalizeModel(MODEL_IDS[raw.model_id.trim().toUpperCase()] ?? raw.model_id)
+        ? reportedModel(raw.model_id)
         : undefined;
     const declarations = [raw.model, raw.printer_type, raw.device?.devModel, raw.device?.dev_model]
         .filter(value => typeof value === "string" && value.trim());
-    const models = declarations.map(value => normalizeModel(MODEL_IDS[value.trim().toUpperCase()] ?? value));
+    const models = declarations.map(reportedModel);
     if (models.some(model => !model))
         throw new Error("Printer reported an unknown model identity; cannot verify this printer.");
     if (recognizedModelFromModelId)
         models.unshift(recognizedModelFromModelId);
     const hasReportedModel = models.length > 0;
-    const serials = [raw.serial, raw.serial_number, raw.sn, raw.device?.sn,
-        ...(Array.isArray(raw.modules) ? raw.modules.filter((module) => module?.name === "ota").map((module) => module.sn) : [])]
+    const ota = Array.isArray(raw.modules) ? raw.modules.filter((module) => module?.name === "ota") : [];
+    const serials = [raw.serial, raw.serial_number, raw.sn, raw.device?.sn, ...ota.map((module) => module.sn)]
         .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
     if (serials.some(serial => serial.toUpperCase() !== configuredSerial.trim().toUpperCase())) {
         throw new Error("Printer-returned serial does not match the configured printer serial.");
     }
     for (const serial of serials) {
-        const model = normalizeModel(SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] ?? "");
+        const model = normalizeModel(SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] ?? "") ?? statusOnlyModelFromSerial(serial);
         if (model)
             models.push(model);
+    }
+    // The OTA product name may corroborate or contradict an H3C report, never identify it on its own.
+    for (const module of ota) {
+        const product = typeof module.product_name === "string" ? reportedModel(module.product_name) : undefined;
+        if (product && models.length && (product === "h3c" || models.includes("h3c")))
+            models.push(product);
     }
     if (new Set(models).size > 1)
         throw new Error("Printer returned contradictory model identity information.");
@@ -105,8 +125,13 @@ export function readFreshPrinterStatus(printer, serial, timeoutMs = 5000) {
         printer.on("rawMessage", onRaw);
         printer.on("client:disconnect", onDisconnect);
         printer.on("client:error", onError);
-        // invoke() publishes only; executeCommand() would add an ACK dependency that H2 firmware lacks.
-        void Promise.all([new PushAllCommand().invoke(printer), new GetVersionCommand().invoke(printer)])
+        // Publish string sequence_id directly so fresh safety reads do not depend on
+        // bambu-node's postinstall patch (Bun / pnpm 10+ may skip dependency lifecycle scripts).
+        const nextSequence = () => String(++freshStatusSequence);
+        void Promise.all([
+            printer.publish({ pushing: { sequence_id: nextSequence(), command: "pushall" } }),
+            printer.publish({ info: { sequence_id: nextSequence(), command: "get_version" } }),
+        ])
             .then(() => { requestsPublished = true; maybeResolve(); }, fail);
     });
 }
@@ -116,8 +141,25 @@ export function finiteNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : undefined;
 }
+export const TASK_CANCELLED = 0x0300400c;
+/** Models observed retaining FAILED with fail_reason 0300400C ("The task was canceled.")
+ * after a user-canceled job, mapped to the print_error values observed for that state:
+ * - X2D, H2C (FAILED, print_error 0, fail_reason "50348044", named job)
+ * - H3C (01.01.03.00, 32X: FAILED, local, print_error 0, fail_reason "50348044", named job)
+ * - H2D (firmware 01.03.00.00, #200: FAILED, print_error 0, fail_reason 50348044, named job)
+ * - P2S (#210: FAILED, print_error 50348044 / 0x0300400C, fail_reason "50348044", named job;
+ *   also accepts print_error 0 when fail_reason is still 0300400C)
+ * Add a model or error value only with that hardware evidence. */
+const CANCELLED_JOB_PRINT_ERRORS = {
+    x2d: [0],
+    h2c: [0],
+    h2d: [0],
+    h3c: [0],
+    p2s: [0, TASK_CANCELLED],
+};
+export const CANCELLED_JOB_MODELS = new Set(Object.keys(CANCELLED_JOB_PRINT_ERRORS));
 /**
- * X2D retains FAILED after a canceled job even with no active print error.
+ * X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -125,26 +167,36 @@ export function finiteNumber(value) {
  * Callers still validate HMS, identity, hardware and material configuration,
  * and print dispatch rechecks the identity of the observed job.
  */
-export function isCancelledX2DJob(raw, model) {
-    return normalizeModel(model) === "x2d" && raw.gcode_state === "FAILED" &&
-        finiteNumber(raw.print_error) === 0 && finiteNumber(raw.fail_reason) === 0x0300400c &&
+export function isCancelledJob(raw, model) {
+    const normalized = normalizeModel(model);
+    const allowedErrors = normalized !== undefined ? CANCELLED_JOB_PRINT_ERRORS[normalized] : undefined;
+    const printError = finiteNumber(raw.print_error);
+    return allowedErrors !== undefined && raw.gcode_state === "FAILED" &&
+        printError !== undefined && allowedErrors.includes(printError) &&
+        finiteNumber(raw.fail_reason) === TASK_CANCELLED &&
         [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
-/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit P1S recovery to
+/** Models observed retaining FAILED for a named prior job while explicitly reporting
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (#195) after a user-stopped job. Add a model only with that hardware evidence. */
+export const FINISHED_WHEN_FAILED_IDLE_MODELS = new Set(["p1s", "a1", "a1mini"]);
+/** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit recovery to the models above and
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
-export function isFinishedP1SJob(raw, model) {
-    return normalizeModel(model) === "p1s" && raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
+export function isFinishedIdleJob(raw, model) {
+    const normalized = normalizeModel(model);
+    return normalized !== undefined && FINISHED_WHEN_FAILED_IDLE_MODELS.has(normalized) &&
+        raw.gcode_state === "FAILED" && raw.print_type === "idle" &&
         finiteNumber(raw.print_error) === 0 && Array.isArray(raw.hms) && raw.hms.length === 0 &&
         [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
 const token = (value) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
-function nozzleTypeAndFlow(value) {
+export function nozzleTypeAndFlow(value) {
     const text = String(value ?? "");
     if (/^H[A-Z]\d\d/i.test(text)) {
         // BambuStudio DeviceCore/DevNozzleSystem.cpp s_parse_nozzle_type.
         const types = { "00": "stainlesssteel", "01": "hardenedsteel", "05": "tungstencarbide" };
-        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", B: "e3dhighflow" };
+        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", T: "tpu285", B: "e3dhighflow" };
         return { type: types[text.slice(2, 4)], flow: flows[text[1].toUpperCase()] };
     }
     const type = token(value);
@@ -161,6 +213,17 @@ function hasNoIdentityChip(entry) {
 /** Bit 0 (information unreliable) is accepted only from a nozzle without an identity chip. */
 function unreliableWithoutChip(entry, stat) {
     return (stat & 1) !== 0 && hasNoIdentityChip(entry);
+}
+/**
+ * A nozzle without an identity chip may also report state unknown (bits 1-2 = 2)
+ * together with the unreliable bit, stat 5: stock H2S nozzles on firmware
+ * 01.02.00.00 and stock H2D nozzles on firmware 01.03.00.00 do. Their diameter
+ * and type are configured settings too.
+ * Keep this exception scoped to the reported H2S and H2D statuses. Other models,
+ * abnormal states and chipped nozzles reporting unknown still block.
+ */
+function unknownWithoutChip(entry, stat, model) {
+    return (model === "h2s" || model === "h2d") && stat === 5 && hasNoIdentityChip(entry);
 }
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
 export function unchippedNozzles(raw) {
@@ -185,7 +248,7 @@ function logUnchippedNozzles(raw, serial) {
         console.error(`Printer ${serial || "(unknown serial)"} nozzle ${index} reports no identity chip; its diameter and type are the printer's configured settings.`);
     }
 }
-function reportedNozzles(raw) {
+export function reportedNozzles(raw, model) {
     const info = raw.device?.nozzle?.info;
     const output = [];
     if (Array.isArray(info)) {
@@ -201,7 +264,7 @@ function reportedNozzles(raw) {
                 // BambuStudio DevNozzle: bit 0 set means the information is unreliable;
                 // bits 1-2 are 0 normal, 1 abnormal, 2 unknown.
                 const stat = finiteNumber(entry.stat);
-                if (stat === undefined || !Number.isInteger(stat) || stat < 0 || (stat & 6) !== 0)
+                if (stat === undefined || !Number.isInteger(stat) || stat < 0 || ((stat & 6) !== 0 && !unknownWithoutChip(entry, stat, model)))
                     throw new Error(`Printer nozzle ${index} information is unreliable, abnormal or unknown.`);
                 if ((stat & 1) !== 0 && !unreliableWithoutChip(entry, stat))
                     throw new Error(`Printer nozzle ${index} information is unreliable; refresh the nozzle information on the printer.`);
@@ -316,14 +379,25 @@ function logHiddenNotices(raw, serial, model) {
         console.error(`Printer ${serial} reports ${hmsLabel(entry.hex)}, which Bambu lists for it without text and never shows as a fault; it does not block operations.`);
     }
 }
+/**
+ * 0300_8013, "Printing was paused by the user" / "paused due to the pause command added to the
+ * printing file" (hms-messages.ts): the printer's report of a deliberate pause, which Resume clears.
+ * A paused P1S reports it as print_error, so it is not an error for resuming a paused job.
+ */
+export const PAUSE_NOTICE = 0x03008013;
+export function isPauseNotice(raw, requireIdle) {
+    const state = typeof raw?.gcode_state === "string" ? raw.gcode_state.toUpperCase() : "";
+    return !requireIdle && state === "PAUSE" && finiteNumber(raw?.print_error) === PAUSE_NOTICE;
+}
 function validateErrors(raw, requireIdle, serial, model) {
     const state = typeof raw.gcode_state === "string" ? raw.gcode_state.toUpperCase() : "UNKNOWN";
-    const terminal = isCancelledX2DJob(raw, model) || isFinishedP1SJob(raw, model);
+    const cancelled = isCancelledJob(raw, model);
+    const terminal = cancelled || isFinishedIdleJob(raw, model);
     if (requireIdle && !["IDLE", "FINISH"].includes(state) && !terminal)
-        throw new Error(`Printer state ${state} is not safely idle.`);
+        throw new PrinterRefusal("printer-not-ready", `Printer state ${state} is not safely idle.`);
     if (!requireIdle && !["IDLE", "FINISH", "RUNNING", "PAUSE"].includes(state) && !terminal)
         throw new Error(`Printer state ${state} is unknown or failed.`);
-    if (finiteNumber(raw.print_error) !== 0)
+    if (finiteNumber(raw.print_error) !== 0 && !isPauseNotice(raw, requireIdle) && !cancelled)
         throw new Error("Printer reports a print error or did not report its error state.");
     if (!Array.isArray(raw.hms))
         throw new Error("Printer HMS error state is missing or malformed.");
@@ -332,6 +406,11 @@ function validateErrors(raw, requireIdle, serial, model) {
         // Unknown severities fail closed; attr identifies the module and is not a severity bitmask.
         if (entry && (entry.severity === 4 || isHiddenNotice(serial, model, entry)))
             continue;
+        if (entry && model === "h3c" && serial.startsWith("32X")) {
+            const detail = studioDownloadedText("hms", entry.hex, serial);
+            if (detail)
+                throw new Error(`Printer reports actionable or unknown HMS errors (${hmsLabel(entry.hex)}). ${detail}`);
+        }
         throw new Error(`Printer reports actionable or unknown HMS errors${entry ? ` (${hmsLabel(entry.hex)})` : ""}; inspect and resolve them before proceeding.`);
     }
     logHiddenNotices(raw, serial, model);
@@ -347,14 +426,18 @@ function trayRange(value, label) {
 /** Dual-nozzle printers report one virtual external slot per nozzle, numbered as Bambu
  * Studio does (VIRTUAL_TRAY_MAIN_ID 255 = right/main nozzle, VIRTUAL_TRAY_DEPUTY_ID 254 =
  * left/deputy nozzle), so the requested tray selects its slot. Single-nozzle printers keep
- * requiring exactly one slot 254 report, then the legacy vt_tray field. */
+ * requiring exactly one external slot report, then the legacy vt_tray field. */
 function externalTray(raw, trayIndex, model) {
     const slots = raw.vir_slot;
     const dualNozzle = isDualNozzleModel(model);
     if (Array.isArray(slots)) {
-        const selected = slots.filter((slot) => Number(slot?.id) === trayIndex);
+        const selected = slots.filter((slot) => trayIdNumber(slot?.id) === trayIndex);
         if (selected.length === 1 && (dualNozzle || slots.length === 1))
             return selected[0];
+        // X1C firmware 01.12 reports its single external slot as id 255 (ams_id 255, slot 0) while
+        // tray_now is 254. One external slot on a single-nozzle printer is unambiguous.
+        if (!dualNozzle && slots.length === 1 && [254, 255].includes(trayIdNumber(slots[0]?.id) ?? -1) && [254, 255].includes(trayIndex))
+            return slots[0];
         if (dualNozzle && selected.length === 0 && slots.length > 0)
             throw new Error(`External spool ${trayIndex} is not in the fresh per-nozzle report; cannot verify the selected material.`);
         if (slots.length > 0)
@@ -365,25 +448,23 @@ function externalTray(raw, trayIndex, model) {
     return object(raw.vt_tray) ? raw.vt_tray : undefined;
 }
 function mappedTray(raw, index) {
-    const unit = index >= 128 ? 128 : Math.floor(index / 4);
-    const slot = index >= 128 ? index - 128 : index % 4;
-    const units = raw.ams?.ams;
-    const ams = Array.isArray(units) ? units.find((value) => Number(value?.id) === unit) : undefined;
-    const tray = Array.isArray(ams?.tray) ? ams.tray.find((value) => Number(value?.id) === slot) : undefined;
+    // An AMS-HT tray index is the unit's own id, with its single slot 0 (Bambu Studio DevFilaSystem.cpp:367-368).
+    const unit = index >= 128 ? index : Math.floor(index / 4);
+    const slot = index >= 128 ? 0 : index % 4;
+    const ams = reportedAt(raw.ams?.ams, unit);
+    const tray = reportedAt(ams?.tray, slot);
     if (!object(tray))
         throw new Error(`AMS mapped slot ${index} is not present in the fresh printer report.`);
-    const bits = index >= 128 ? ams?.tray_exist_bits : raw.ams?.tray_exist_bits;
-    if (bits !== undefined) {
-        let present;
-        try {
-            present = (BigInt(typeof bits === "string" ? `0x${bits.replace(/^0x/i, "")}` : bits) & (1n << BigInt(index >= 128 ? slot : index))) !== 0n;
-        }
-        catch {
+    const local = index >= 128 && ams?.tray_exist_bits !== undefined;
+    if (local || (raw.ams?.tray_exist_bits !== undefined && (index < 16 || (index >= 128 && index <= 135)))) {
+        const present = trayPresent(raw.ams, unit, slot);
+        if (present === undefined)
             throw new Error("AMS slot presence report is malformed.");
-        }
         if (!present)
             throw new Error(`AMS mapped slot ${index} is reported empty.`);
     }
+    if (trayReading(raw.ams, unit, slot, hasSpoolTag(tray)))
+        throw new Error(`The printer is still reading AMS slot ${index}. Refresh its filament before printing.`);
     return tray;
 }
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
@@ -400,6 +481,8 @@ export function validatePrinterState(status, requirements) {
         throw new Error("Fresh raw printer report is missing.");
     const raw = status.raw;
     const identity = observedIdentity(raw, String(status.serial ?? ""));
+    // No bambu_model can name a status-only printer, so this is refused whatever model was requested.
+    assertNotStatusOnly(identity.model);
     const model = normalizeModel(requirements.model);
     if (!model || !identity.model || model !== identity.model)
         throw new Error(`Printer model identity mismatch: requested ${requirements.model}, observed ${identity.model ?? "unknown"}.`);
@@ -415,39 +498,48 @@ export function validatePrinterState(status, requirements) {
             throw new Error("The currently loaded spool differs from the tray checked for this G-code job.");
         }
     }
-    const nozzles = requirements.nozzleDiameters.length ? reportedNozzles(raw) : [];
+    const rack = model === "h3c" && requirements.nozzleDiameters.length ? h3cFeeds(raw, requirements) : undefined;
+    const nozzles = rack
+        ? Array.from(rack.values(), ({ index, diameter, type }) => ({ index, diameter, ...nozzleTypeAndFlow(type) }))
+        : requirements.nozzleDiameters.length ? reportedNozzles(raw, model) : [];
     if (requirements.nozzleDiameters.length && isDualNozzleModel(model) &&
         !Array.isArray(raw.device?.nozzle?.info) && !Array.isArray(raw.nozzle_diameter)) {
         throw new Error("A scalar legacy nozzle report is ambiguous for this multi-nozzle printer; fresh per-nozzle configuration is required.");
     }
-    // Without a physical selection, a scalar file requirement must match every reported nozzle.
-    const broadcast = !requirements.usedNozzleIndices && requirements.nozzleDiameters.length === 1 && nozzles.length > 1;
-    const expectedDiameters = broadcast ? nozzles.map(() => requirements.nozzleDiameters[0]) : requirements.nozzleDiameters;
+    // Resolve by tray, not by the order of the raw report or the primary
+    // nozzle. A selected plate may use only a subset of the project's slots.
+    const tools = rack && requirements.filamentNozzles
+        ? Array.from(rack.values(), feed => requirements.filamentNozzles[feed.position]) : undefined;
+    const broadcast = !requirements.usedNozzleIndices && requirements.nozzleDiameters.length === 1 && (nozzles.length > 1 || !!rack);
+    const expectedDiameters = tools ? tools.map(t => t.diameter) : broadcast ? nozzles.map(() => requirements.nozzleDiameters[0]) : requirements.nozzleDiameters;
     const indices = requirements.usedNozzleIndices ?? (broadcast ? nozzles.map(nozzle => nozzle.index) : requirements.nozzleDiameters.map((_, index) => index));
     if (indices.length !== expectedDiameters.length || (!requirements.usedNozzleIndices && nozzles.length !== expectedDiameters.length)) {
         throw new Error("Nozzle selection is missing or ambiguous; specify each used nozzle and verify its reported diameter.");
     }
+    // Only the H3C's own checks verify the 2.85 mm external spool that a TPU285 hotend needs.
+    const rackFlows = rack ? ["tpu285"] : [];
     expectedDiameters.forEach((diameter, position) => {
         const nozzle = nozzles.find(value => value.index === indices[position]);
         if (!Number.isFinite(diameter) || diameter <= 0 || !nozzle || Math.abs(nozzle.diameter - diameter) > 0.0001)
             throw new Error(`Printer nozzle ${indices[position]} diameter does not match the job (${diameter} mm).`);
         const expectedType = token(requirements.nozzleTypes?.[broadcast ? 0 : position]);
-        const expectedFlow = token(requirements.nozzleFlows?.[broadcast ? 0 : position]);
+        const expectedFlow = token(tools ? tools[position].flow : requirements.nozzleFlows?.[broadcast ? 0 : position]);
         if (requirements.nozzleTypes !== undefined && (!["stainlesssteel", "hardenedsteel", "tungstencarbide", "brass"].includes(expectedType) || expectedType !== nozzle.type)) {
             throw new Error(`Printer nozzle ${indices[position]} type is unknown or does not match the job.`);
         }
-        if (requirements.nozzleFlows !== undefined && (!["standard", "highflow", "tpuhighflow", "e3dhighflow"].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
+        if ((tools || requirements.nozzleFlows !== undefined) && (!["standard", "highflow", "tpuhighflow", "e3dhighflow", ...rackFlows].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
             throw new Error(`Printer nozzle ${indices[position]} flow variant is unknown or does not match the job.`);
         }
     });
     const filaments = [];
     // Heating the bed alone has no filament requirement. All other callers declare each used material.
-    if (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length)) {
+    if (rack || (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length))) {
         const materials = requirements.materials ?? [];
         const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
         // 255 is the right/main nozzle external spool only on dual-nozzle printers.
         const dualNozzle = isDualNozzleModel(model);
-        const maxTray = dualNozzle ? 255 : 254;
+        // It is dock 1's on an H3C, whose feeds are already checked against its docks.
+        const maxTray = dualNozzle || rack ? 255 : 254;
         if (!positions.length)
             throw new Error("A declared material is required for each used filament or external spool.");
         for (const position of positions) {
@@ -471,10 +563,18 @@ export function validatePrinterState(status, requirements) {
                 if (trayIndex !== externalForNozzle)
                     throw new Error(`External spool ${trayIndex} does not feed physical nozzle ${physicalNozzle} for filament position ${position}; use spool ${externalForNozzle}.`);
             }
-            const tray = trayIndex >= 254 ? externalTray(raw, trayIndex, model) : mappedTray(raw, trayIndex);
+            const tray = rack ? rack.get(trayIndex)?.tray : trayIndex >= 254 ? externalTray(raw, trayIndex, model) : mappedTray(raw, trayIndex);
             const reportedType = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
             if (reportedType && normalizeMaterial(reportedType) !== material)
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} contradicts declared ${materials[position]}.`);
+            // A manually mapped H3C plate must agree with the same filament types that Studio's matcher uses.
+            const projectType = rack && requirements.filamentTypes?.[position];
+            if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
+                throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
+            const handFeed = rack?.get(trayIndex)?.handFeed === true;
+            checkExpectedSpool(requirements.expectedSpools, position, trayIndex, tray, handFeed);
+            if (handFeed && requirements.autoMatched)
+                throw new PrinterRefusal("printer-not-ready", h3cManualFeedRefusal(trayIndex));
             const nozzleMin = trayRange(tray?.nozzle_temp_min, "minimum");
             const nozzleMax = trayRange(tray?.nozzle_temp_max, "maximum");
             if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax)
@@ -491,10 +591,11 @@ export function manualHeatingRequirements(status, model, nozzleDiameter, materia
     const normalized = normalizeModel(model);
     if (!normalized)
         throw new Error("A known printer model is required for manual nozzle heating.");
+    assertNotStatusOnly(status?.model);
     const raw = status?.raw;
     if (!object(raw))
         throw new Error("A fresh printer report is required for manual nozzle heating.");
-    if (isDualNozzleModel(normalized) || reportedNozzles(raw).some(nozzle => nozzle.index !== 0)) {
+    if (normalized === "h3c" || normalizeModel(status.model) === "h3c" || isDualNozzleModel(normalized) || reportedNozzles(raw, normalized).some(nozzle => nozzle.index !== 0)) {
         throw new Error("Manual heating cannot verify the active nozzle and loaded material on this multi-nozzle printer. Use a checked sliced print instead.");
     }
     const requirements = {
@@ -522,14 +623,43 @@ const EXTERNAL_STORAGE_STATES = ["none", "normal", "abnormal", "readonly"];
  * the `aux` bits 12-13, each later source overriding the earlier one
  * (DevStorage.cpp, DeviceManager.cpp parse_home_flag and parse_new_info).
  */
-export function externalStorageState(raw) {
+export function reportedExternalStorageState(raw) {
     if (!object(raw))
-        return "none";
-    let state = raw.sdcard === true ? "normal" : "none";
+        return undefined;
+    let state = raw.sdcard === true ? "normal" : raw.sdcard === false ? "none" : undefined;
     if (Number.isInteger(raw.home_flag))
         state = EXTERNAL_STORAGE_STATES[(raw.home_flag >> 8) & 3];
     if (["cfg", "fun", "aux", "stat"].every(key => key in raw) && typeof raw.aux === "string" && /^[0-9a-f]+$/i.test(raw.aux)) {
         state = EXTERNAL_STORAGE_STATES[Number((BigInt(`0x${raw.aux}`) >> 12n) & 3n)];
     }
     return state;
+}
+/** Native X2D/X1C callers historically treat missing storage telemetry as no card. */
+export function externalStorageState(raw) {
+    return reportedExternalStorageState(raw) ?? "none";
+}
+/** Studio DeviceManager.cpp at 926a7192574b: fun2 bit 0 advertises eMMC printing.
+ * Use only a fresh raw report at the caller. Reject malformed flags rather than
+ * stripping arbitrary characters as Studio's general-purpose parser does. */
+export function internalPrintingSupported(raw) {
+    if (!object(raw) || typeof raw.fun2 !== "string")
+        return false;
+    const flags = raw.fun2.trim().replace(/^0x/i, "");
+    return /^[0-9a-f]+$/i.test(flags) && (parseInt(flags.slice(-1), 16) & 1) === 1;
+}
+/**
+ * Whether `raw.fun` has bit 29 (`0x20000000`) set, indicating Bambu
+ * Authorization Control requires signed MQTT commands (Bambu Cloud / Handy
+ * enabled or Developer Mode off). Confirmed against live X2D captures:
+ * `44029FD1B30F9CB7` (firmware 01.03.00.00, Handy/cloud enabled -> bit 29 set)
+ * vs `40029FD1930F9CB7` (LAN Only + Developer Mode -> bit 29 clear).
+ * Returns `undefined` when `fun` is absent or malformed.
+ */
+export function mqttSignatureRequired(raw) {
+    if (!object(raw) || typeof raw.fun !== "string")
+        return undefined;
+    const flags = raw.fun.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-f]+$/i.test(flags))
+        return undefined;
+    return ((parseInt(flags.slice(-8), 16) >>> 29) & 1) === 1;
 }

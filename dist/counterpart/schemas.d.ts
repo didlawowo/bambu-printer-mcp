@@ -1,3 +1,5 @@
+import { type designPrompts } from "../design-guidance.js";
+import { type PhysicalEvidence } from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
  * tool list and the tests. mcp-3D-printer-server declares the same results.
@@ -16,11 +18,16 @@ export type Problem = {
     message: string;
     url?: string;
 };
+export type PrintAdvisory = {
+    code: string;
+    message: string;
+};
 export type Temperature = {
     actual: number;
     target: number;
 };
 export type PrintProgress = {
+    physical?: PhysicalEvidence;
     contract: typeof COUNTERPART_CONTRACT;
     observedAt: string;
     state: PrintState;
@@ -39,12 +46,9 @@ export type PrintProgress = {
         bed?: Temperature;
         chamber?: number;
     };
-    activeFilament?: {
-        slot?: string;
-        material?: string;
-        color?: string;
-    };
+    activeFilament?: import("./active-filament.js").ActiveFilament;
     problems: Problem[];
+    printAdvisory?: PrintAdvisory;
 };
 export type PrinterInfo = {
     contract: typeof COUNTERPART_CONTRACT;
@@ -52,23 +56,51 @@ export type PrinterInfo = {
         name: string;
         version: string;
     };
+    designPrompts: ReturnType<typeof designPrompts>;
+    /** displayName: the model with its maker ("Bambu Lab P1S"), shown as given; absent when the model is unknown. */
     printer: {
         kind: typeof PRINTER_KINDS[number];
         model?: string;
+        displayName?: string;
         serial?: string;
         host: string;
         name?: string;
     };
     capabilities: {
+        cad?: {
+            contract: string;
+            status: string;
+            setup: string;
+            run: string;
+            checkFit: string;
+            prompt: string;
+        };
         progress: boolean;
         layers: boolean;
         camera: "bambu-tcp" | "rtsp" | "http-snapshot" | "none";
+        cameraStream?: boolean;
+        /** counterpart_diagnostics is here: this server hands over its own redacted diagnostics bundle. */
+        diagnostics?: boolean;
         filaments: "ams" | "single" | "none";
         pause: boolean;
         resume: boolean;
         cancel: boolean;
         print3mf: boolean;
         gcode: boolean;
+        /** What slice_stl can apply with this server's slicer (the same field in mcp-3D-printer-server). */
+        slicing?: {
+            supports: boolean;
+            copies: boolean;
+            orient: boolean;
+        };
+        /** counterpart_part_meshes is here: one STL per printable part of any 3MF, with its filament's colour (#691, #845). */
+        partMeshes?: boolean;
+        /** Independent STL projects can be placed together with counterpart_make_3mf. */
+        plateLayout?: boolean;
+        plateFilamentLimit?: number;
+        /** counterpart_filament_presets lists installed slicer presets and slice_stl compiles custom_filaments. */
+        filamentPresets?: boolean;
+        customFilaments?: boolean;
     };
 };
 export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
@@ -77,6 +109,45 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
         contract: {
             type: string;
             const: string;
+        };
+        designPrompts: {
+            readonly type: "object";
+            readonly properties: {
+                readonly design: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly slicing: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly cad: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemandTool: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemand: {
+                    readonly type: "array";
+                    readonly items: {
+                        readonly type: "object";
+                        readonly properties: {
+                            readonly name: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                            readonly when: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                        };
+                        readonly required: readonly ["name", "when"];
+                    };
+                };
+            };
+            readonly required: readonly ["design", "slicing", "onDemandTool", "onDemand"];
         };
         server: {
             type: string;
@@ -95,9 +166,12 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
             properties: {
                 kind: {
                     type: string;
-                    enum: ("bambu" | "octoprint" | "klipper" | "prusa" | "duet" | "repetier" | "creality")[];
+                    enum: ("prusa" | "bambu" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
                 };
                 model: {
+                    type: string;
+                };
+                displayName: {
                     type: string;
                 };
                 serial: {
@@ -115,6 +189,31 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
         capabilities: {
             type: string;
             properties: {
+                cad: {
+                    type: string;
+                    properties: {
+                        contract: {
+                            type: string;
+                            const: string;
+                        };
+                        status: {
+                            type: string;
+                        };
+                        setup: {
+                            type: string;
+                        };
+                        run: {
+                            type: string;
+                        };
+                        checkFit: {
+                            type: string;
+                        };
+                        prompt: {
+                            type: string;
+                        };
+                    };
+                    required: string[];
+                };
                 progress: {
                     type: string;
                 };
@@ -124,6 +223,34 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                 camera: {
                     type: string;
                     enum: string[];
+                };
+                cameraStream: {
+                    type: string;
+                };
+                diagnostics: {
+                    type: string;
+                    description: string;
+                };
+                partMeshes: {
+                    type: string;
+                    description: string;
+                };
+                plateFilamentLimit: {
+                    type: string;
+                    minimum: number;
+                    description: string;
+                };
+                plateLayout: {
+                    type: string;
+                    description: string;
+                };
+                filamentPresets: {
+                    type: string;
+                    description: string;
+                };
+                customFilaments: {
+                    type: string;
+                    description: string;
                 };
                 filaments: {
                     type: string;
@@ -144,6 +271,21 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                 gcode: {
                     type: string;
                 };
+                slicing: {
+                    type: string;
+                    required: string[];
+                    properties: {
+                        supports: {
+                            type: string;
+                        };
+                        copies: {
+                            type: string;
+                        };
+                        orient: {
+                            type: string;
+                        };
+                    };
+                };
             };
             required: string[];
         };
@@ -153,6 +295,36 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
 export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
     type: "object";
     properties: {
+        physical: {
+            type: string;
+            properties: {
+                status: {
+                    type: string;
+                    enum: string[];
+                };
+                observedLayer: {
+                    type: string;
+                    minimum: number;
+                };
+                assessment: {
+                    type: string;
+                    additionalProperties: boolean;
+                };
+                evidence: {
+                    type: string;
+                    items: {
+                        type: string;
+                    };
+                };
+                limitations: {
+                    type: string;
+                    items: {
+                        type: string;
+                    };
+                };
+            };
+            required: string[];
+        };
         contract: {
             type: string;
             const: string;
@@ -163,7 +335,7 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
         };
         state: {
             type: string;
-            enum: ("failed" | "cancelled" | "idle" | "offline" | "preparing" | "printing" | "paused" | "finished" | "busy")[];
+            enum: ("failed" | "cancelled" | "idle" | "preparing" | "printing" | "paused" | "finished" | "offline" | "busy")[];
         };
         job: {
             type: string;
@@ -239,8 +411,20 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                 slot: {
                     type: string;
                 };
+                label: {
+                    type: string;
+                    maxLength: number;
+                };
                 material: {
                     type: string;
+                };
+                name: {
+                    type: string;
+                    maxLength: number;
+                };
+                nameSource: {
+                    type: string;
+                    enum: string[];
                 };
                 color: {
                     type: string;
@@ -258,7 +442,7 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                     };
                     severity: {
                         type: string;
-                        enum: ("error" | "info" | "fatal" | "warning")[];
+                        enum: ("fatal" | "error" | "info" | "warning")[];
                     };
                     message: {
                         type: string;
@@ -269,6 +453,19 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                 };
                 required: string[];
             };
+        };
+        printAdvisory: {
+            type: string;
+            description: string;
+            properties: {
+                code: {
+                    type: string;
+                };
+                message: {
+                    type: string;
+                };
+            };
+            required: string[];
         };
     };
     required: string[];
@@ -312,6 +509,10 @@ export declare const MAKE_3MF_OUTPUT_SCHEMA: {
                     triangles: {
                         type: string;
                         minimum: number;
+                    };
+                    color: {
+                        type: string;
+                        pattern: string;
                     };
                 };
                 required: string[];

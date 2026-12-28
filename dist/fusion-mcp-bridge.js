@@ -1,18 +1,12 @@
-/**
- * Autodesk Fusion through faust-machines/fusion360-mcp-server (PRD §8.9).
- *
- * MCP client (this) ─stdio─▶ fusion360-mcp-server ─TCP localhost:9877─▶ the
- * Fusion360MCP add-in ─▶ Fusion's main thread. Configured like Blender, with
- * trusted FUSION_MCP_COMMAND / FUSION_MCP_ARGS, but the stdio session is kept
- * for the life of this server, because a design pass makes many calls and each
- * new uvx process would reconnect to the add-in. A timeout, cancellation or
- * transport failure closes the session; the next call starts a new one.
- * Requests are never replayed.
- */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+let cachedAjvValidator;
+async function getAjvValidator() {
+    if (!cachedAjvValidator) {
+        const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+        cachedAjvValidator = new Validator();
+    }
+    return cachedAjvValidator;
+}
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -20,17 +14,23 @@ import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { stlMetadata } from "./blender-mcp-bridge.js";
+import { FUSION_ADDIN_COMMIT, FUSION_ADDIN_REPOSITORY } from "./design-app-setup.js";
 const execFileAsync = promisify(execFile);
-/** The faust-machines commit the setup installs; move it only after the PRD §8.9 acceptance check passes. */
-export const FUSION_MCP_PIN = "19b9f1e95192";
+/**
+ * The server and add-in commit fusion_mcp_setup installs (FUSION_ADDIN_COMMIT): David Montgomery's fork of
+ * faust-machines/fusion360-mcp-server with document binding, which fusion_mcp_new_design's bind_document needs, while
+ * that change is reviewed upstream. Move it only after the Counterpart PRD §8.9 acceptance check passes.
+ */
+export const FUSION_MCP_PIN = FUSION_ADDIN_COMMIT.slice(0, 12);
 /** PRD §8.9: Blender's MCP add-on holds the add-in's own default, 9876, so Counterpart's Fusion uses 9877. */
 export const FUSION_ADDIN_DEFAULT_PORT = 9877;
 export const FUSION_MCP_DEFAULT_ARGS = Object.freeze([
-    "--from", `git+https://github.com/faust-machines/fusion360-mcp-server@${FUSION_MCP_PIN}`,
+    "--from", `git+https://github.com/${FUSION_ADDIN_REPOSITORY}@${FUSION_MCP_PIN}`,
     "fusion360-mcp-server", "--mode", "socket",
 ]);
 const DEFAULT_TIMEOUT_MS = 180000;
 const MAX_TIMEOUT_MS = 600000;
+const STATUS_PROBE_TIMEOUT_MS = 5000;
 const LAUNCH_WAIT_MS = 90000;
 const ADDIN_PING_MS = 2000;
 const EXPORT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$/;
@@ -149,13 +149,14 @@ function configuration() {
     return { command, args };
 }
 /** Where the add-in listens: faust reads FUSION_MCP_HOST and FUSION_MCP_PORT too. */
-function addinAddress() {
+export function addinAddress() {
     const host = process.env.FUSION_MCP_HOST?.trim() || "localhost";
     const port = Number(process.env.FUSION_MCP_PORT?.trim() || FUSION_ADDIN_DEFAULT_PORT);
     return { host, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : FUSION_ADDIN_DEFAULT_PORT };
 }
-function fusionEnvironment() {
+async function fusionEnvironment() {
     // Fusion needs its own settings, never printer access codes or other server secrets.
+    const { getDefaultEnvironment } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const env = getDefaultEnvironment();
     for (const [key, value] of Object.entries(process.env)) {
         if (key.startsWith("FUSION_") && value !== undefined && key !== "FUSION_MCP_COMMAND" && key !== "FUSION_MCP_ARGS")
@@ -171,6 +172,10 @@ function resultText(result) {
 /** Faust reports failures with isError and a "**tool** ERROR (KIND)" heading. */
 function failed(result, name) {
     return result.isError === true || resultText(result).trimStart().startsWith(`**${name}** ERROR`);
+}
+/** The add-in's error kind from faust's "**tool** ERROR (KIND)" heading (fusion360_mcp/server.py), when it failed with one. */
+function errorKind(result, name) {
+    return new RegExp(`^\\*\\*${name}\\*\\* ERROR \\(([A-Z_]+)\\)`).exec(resultText(result).trimStart())?.[1];
 }
 /** The value of one "  key: value" line in faust's text result. */
 function resultField(result, key) {
@@ -220,9 +225,13 @@ export const FUSION_STATUS_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         configured: { type: "boolean", description: "FUSION_MCP_COMMAND is set." },
-        connected: { type: "boolean", description: "The Fusion MCP server started and the add-in answered its ping." },
+        connected: { type: "boolean", description: "The add-in answers and its command probe has not failed. Check state/ responsive for design readiness and activeDesign for an open document." },
+        responsive: { type: "boolean", description: "A fresh no-op through execute_code completed and Fusion reports startup complete; this does not guarantee a later design operation succeeds." },
+        state: { type: "string", enum: ["starting", "ready", "unresponsive"], description: "starting comes from Fusion's own isStartupComplete flag, ready requires the command probe, unresponsive means readiness could not be verified. See reason." },
+        reason: { type: "string", description: "Plain explanation and next step, provided by the MCP rather than inferred by clients." },
         addinReachable: { type: "boolean", description: "The Fusion360MCP add-in answered a ping on FUSION_MCP_HOST:FUSION_MCP_PORT (default localhost:9877) within 2 s. Another program on that port, such as Blender's MCP add-on, does not count." },
         fusionRunning: { type: "boolean" },
+        activeDesign: { type: "boolean", description: "When connected: whether Fusion has a design open, from the add-in's read-only get_design_type (false is its NO_ACTIVE_DESIGN). The pinned add-in refuses every design command, fusion_mcp_new_design included, without one (faust issue #12). Absent when unknown." },
         tools: { type: "array", items: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
         launched: { type: "boolean", description: "This call started Fusion." },
         transport: { type: "string" },
@@ -230,16 +239,16 @@ export const FUSION_STATUS_OUTPUT_SCHEMA = {
         server: { type: "object" },
         error: { type: "string" },
     },
-    required: ["configured", "connected", "addinReachable", "fusionRunning", "tools"],
+    required: ["configured", "connected", "responsive", "state", "reason", "addinReachable", "fusionRunning", "tools"],
 };
-/** fusion_mcp_call passes the remote result through: its structuredContent, else an empty object. */
-export const FUSION_CALL_OUTPUT_SCHEMA = { type: "object" };
 export const FUSION_NEW_DESIGN_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         status: { type: "string", const: "created" },
         document: { type: "string" },
         parametric: { type: "boolean" },
+        document_id: { type: "string" },
+        document_binding: { type: "integer", const: 1 },
     },
     required: ["status", "document", "parametric"],
 };
@@ -277,8 +286,13 @@ export class FusionMcpBridge {
     }
     async open(timeout) {
         const config = configuration();
+        const [{ Client }, { StdioClientTransport }, env] = await Promise.all([
+            import("@modelcontextprotocol/sdk/client/index.js"),
+            import("@modelcontextprotocol/sdk/client/stdio.js"),
+            fusionEnvironment(),
+        ]);
         const client = new Client({ name: "bambu-printer-mcp-fusion", version: "1.0.0" });
-        const transport = new StdioClientTransport({ ...config, env: fusionEnvironment(), stderr: "pipe" });
+        const transport = new StdioClientTransport({ ...config, env, stderr: "pipe" });
         // Drain stderr without relaying arbitrary logs or credentials into the outer MCP stream.
         transport.stderr?.on("data", () => { });
         const live = { client, transport, tools: [], closed: false };
@@ -382,7 +396,7 @@ export class FusionMcpBridge {
             throw new FusionError(`Fusion MCP does not advertise ${name}. Call fusion_mcp_status to inspect the available tools.`);
         let valid;
         try {
-            valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid;
+            valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid;
         }
         catch {
             throw new FusionError("Fusion MCP advertised an unsupported input schema for this tool.");
@@ -407,7 +421,7 @@ export class FusionMcpBridge {
         allowedArguments(args, ["launch", "timeout_ms"]);
         if (args.launch !== undefined && typeof args.launch !== "boolean")
             throw new FusionError("launch must be a boolean.");
-        const timeout = timeoutMilliseconds(args.timeout_ms);
+        const timeout = Math.min(timeoutMilliseconds(args.timeout_ms), STATUS_PROBE_TIMEOUT_MS);
         const { host, port } = addinAddress();
         const configured = Boolean(process.env.FUSION_MCP_COMMAND?.trim());
         let addinReachable = await this.system.addinAnswers(host, port, ADDIN_PING_MS);
@@ -432,7 +446,8 @@ export class FusionMcpBridge {
                 addinReachable = await this.system.addinAnswers(host, port, ADDIN_PING_MS);
             }
         }
-        const result = { configured, connected: false, addinReachable, fusionRunning, tools: [], launched, transport: "stdio", pin: FUSION_MCP_PIN };
+        const result = { configured, connected: false, responsive: false, state: "unresponsive",
+            reason: configured ? "Fusion isn't responding on your Mac. Restart Fusion, then Try Again." : "Set up the Fusion MCP connection first.", addinReachable, fusionRunning, tools: [], launched, transport: "stdio", pin: FUSION_MCP_PIN };
         if (!configured)
             return result;
         try {
@@ -444,22 +459,92 @@ export class FusionMcpBridge {
                     const ping = await this.invoke(live, options, dispatched, "ping", {});
                     result.connected = !failed(ping, "ping");
                 }
+                // Whether a design is open, from the add-in itself. get_design_type reads the active document's Design product
+                // (the add-in's _design(), as every design command does) and changes nothing; with no design it fails with the
+                // add-in's own error kind NO_ACTIVE_DESIGN (its hints.py). Any other answer leaves activeDesign out: unknown.
+                if (result.connected === true && live.tools.some(tool => tool.name === "get_design_type")) {
+                    let read;
+                    // A read that didn't finish (timeout, cancel, lost connection): Fusion isn't usable now. request() closes the
+                    // cut-off session and names what happened, which status reports as its error.
+                    try {
+                        read = await this.invoke(live, options, dispatched, "get_design_type", {});
+                    }
+                    catch (error) {
+                        result.connected = false;
+                        throw error;
+                    }
+                    if (!failed(read, "get_design_type"))
+                        result.activeDesign = true;
+                    else if (errorKind(read, "get_design_type") === "NO_ACTIVE_DESIGN")
+                        result.activeDesign = false;
+                }
+                if (result.connected === true) {
+                    // At the pinned add-in execute_code traverses _MUTATION_COMMANDS snapshots and the same
+                    // handler as design commands. A no-op tests that path without editing or opening a document.
+                    // A late probe is harmless. Require this call's nonce; neither ping nor a design read proves readiness.
+                    const nonce = randomUUID();
+                    const code = `# BAMBU_FUSION status_probe
+import json
+json.dumps({"nonce": "${nonce}", "startupComplete": app.isStartupComplete})`;
+                    const probe = await this.invoke(live, options, dispatched, "execute_code", { code });
+                    if (errorKind(probe, "execute_code") === "NO_ACTIVE_DESIGN") {
+                        result.activeDesign = false;
+                        result.reason = "Open a design in Fusion, then Try Again.";
+                        return;
+                    }
+                    if (failed(probe, "execute_code"))
+                        throw new FusionError("Fusion's command readiness probe failed.");
+                    const receipt = argumentObject(codeJson(probe), "Fusion readiness receipt");
+                    if (receipt.nonce !== nonce || typeof receipt.startupComplete !== "boolean") {
+                        throw new FusionError("Fusion did not return this command readiness probe's receipt.");
+                    }
+                    result.responsive = receipt.startupComplete;
+                    result.connected = receipt.startupComplete;
+                    result.state = receipt.startupComplete ? "ready" : "starting";
+                    result.reason = receipt.startupComplete ? "Fusion's command path is responding." : "Fusion is still starting. Finish any sign-in or update dialog, then Try Again.";
+                }
             });
         }
         catch (error) {
+            result.connected = false;
             result.error = error instanceof Error ? error.message : String(error);
         }
         return result;
     }
+    boundArguments(live, name, args, documentId) {
+        if (documentId === undefined)
+            return args;
+        const id = textArgument(documentId, "document_id");
+        const schema = live.tools.find(tool => tool.name === name)?.inputSchema;
+        if (!schema?.properties?.document_id)
+            throw new FusionError("This Fusion MCP does not support document binding for this tool; update the configured bridge and add-in first.");
+        if (Object.prototype.hasOwnProperty.call(args, "document_id"))
+            throw new FusionError("Pass document_id once, outside arguments.");
+        return { ...args, document_id: id };
+    }
     async call(args, signal) {
-        allowedArguments(args, ["tool_name", "arguments", "timeout_ms"]);
+        allowedArguments(args, ["tool_name", "arguments", "timeout_ms", "document_id"]);
         const name = textArgument(args.tool_name, "tool_name");
         const toolArgs = argumentObject(args.arguments ?? {}, "arguments");
-        return this.request({ timeout: timeoutMilliseconds(args.timeout_ms), signal }, (live, options, dispatched) => this.invoke(live, options, dispatched, name, toolArgs));
+        return this.request({ timeout: timeoutMilliseconds(args.timeout_ms), signal }, (live, options, dispatched) => this.invoke(live, options, dispatched, name, this.boundArguments(live, name, toolArgs, args.document_id)));
     }
     async newDesign(args, signal) {
-        allowedArguments(args, ["timeout_ms"]);
+        allowedArguments(args, ["timeout_ms", "bind_document", "source_f3d"]);
+        if (args.bind_document !== undefined && typeof args.bind_document !== "boolean")
+            throw new FusionError("bind_document must be a boolean.");
+        if (args.source_f3d !== undefined && args.bind_document !== true)
+            throw new FusionError("Importing a revision requires document binding.");
         return this.request({ timeout: timeoutMilliseconds(args.timeout_ms), signal }, async (live, options, dispatched) => {
+            if (args.bind_document === true) {
+                if (!live.tools.some(tool => tool.name === "new_document"))
+                    throw new FusionError("This Fusion MCP does not support document binding; update the configured bridge and add-in first.");
+                const imported = args.source_f3d === undefined ? {} : { source_f3d: textArgument(args.source_f3d, "source_f3d") };
+                const result = await this.must(live, options, dispatched, "new_document", imported);
+                const id = resultField(result, "document_id"), document = resultField(result, "document");
+                if (!id || !document || resultField(result, "document_binding") !== "1")
+                    throw new FusionError("Fusion did not confirm document binding for the new design.");
+                return { status: "created", document, document_id: id, document_binding: 1, parametric: resultField(result, "parametric") === "True" };
+            }
             const created = codeJson(await this.must(live, options, dispatched, "execute_code", { code: NEW_DESIGN_CODE }));
             if (!created || typeof created.document !== "string")
                 throw new FusionError("Fusion did not report the new design document.");
@@ -467,7 +552,7 @@ export class FusionMcpBridge {
         });
     }
     async export(args, signal) {
-        allowedArguments(args, ["output_dir", "name", "body_name", "timeout_ms"]);
+        allowedArguments(args, ["output_dir", "name", "body_name", "timeout_ms", "document_id"]);
         const name = textArgument(args.name, "name").trim();
         if (!EXPORT_NAME.test(name) || name.includes(".."))
             throw new FusionError("name must be a plain file name (letters, digits, spaces, dot, dash, underscore), without a path.");
@@ -490,8 +575,9 @@ export class FusionMcpBridge {
         const staged = { stl: path.join(directory, `.fusion-${id}.stl`), f3d: path.join(directory, `.fusion-${id}.f3d`), parameters: path.join(directory, `.fusion-${id}.parameters.json`) };
         try {
             const exported = await this.request({ timeout, signal }, async (live, options, dispatched) => {
+                const bound = (name, fields) => this.boundArguments(live, name, fields, args.document_id);
                 // Hidden and surface bodies are never chosen: only what would print.
-                const everyBody = fusionBodies(codeJson(await this.must(live, options, dispatched, "execute_code", { code: BODIES_CODE })));
+                const everyBody = fusionBodies(codeJson(await this.must(live, options, dispatched, "execute_code", bound("execute_code", { code: BODIES_CODE }))));
                 const bodies = everyBody.filter(entry => entry.solid && entry.visible);
                 const names = bodies.map(entry => entry.name);
                 const body = bodyName ? bodies.find(entry => entry.name === bodyName) : bodies.length === 1 ? bodies[0] : undefined;
@@ -506,9 +592,9 @@ export class FusionMcpBridge {
                 if (everyBody.filter(entry => entry.name === body.name).length > 1) {
                     throw new FusionError(`Several bodies are named "${body.name}", counting hidden and surface bodies and copies of a component; Fusion's export_stl takes the first. Rename them in Fusion so the export is unambiguous.`);
                 }
-                await this.must(live, options, dispatched, "export_stl", { body_name: body.name, file_path: staged.stl });
-                await this.must(live, options, dispatched, "export_f3d", { file_path: staged.f3d });
-                const parameters = codeJson(await this.must(live, options, dispatched, "execute_code", { code: PARAMETERS_CODE }));
+                await this.must(live, options, dispatched, "export_stl", bound("export_stl", { body_name: body.name, file_path: staged.stl }));
+                await this.must(live, options, dispatched, "export_f3d", bound("export_f3d", { file_path: staged.f3d }));
+                const parameters = codeJson(await this.must(live, options, dispatched, "execute_code", bound("execute_code", { code: PARAMETERS_CODE })));
                 if (!parameters || !Array.isArray(parameters.parameters))
                     throw new FusionError("Fusion returned unreadable parameters.");
                 return { body, parameters };

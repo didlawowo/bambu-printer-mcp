@@ -1,10 +1,13 @@
+import {trackedMkdtemp, trackedMkdtempSync} from '../support/temp.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import JSZip from "jszip";
 import { fileURLToPath } from "node:url";
 
+import { h3cNozzleArgs, readFilamentNozzles } from "../../dist/h3c-nozzles.js";
 import { flattenForCli, detectProfilesRoot } from "../../dist/slicer/profile-flatten.js";
 import { STLManipulator } from "../../dist/stl/stl-manipulator.js";
 
@@ -17,7 +20,7 @@ const SAMPLE_STL = path.join(REPO_ROOT, "test", "sample_cube.stl");
 /* --- Synthetic profile tree helpers -------------------------------------- */
 
 async function makeSyntheticTree() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "flatten-test-"));
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), "flatten-test-"));
   const bbl = path.join(root, "BBL");
   for (const sub of ["machine", "process", "filament"]) {
     await fs.mkdir(path.join(bbl, sub), { recursive: true });
@@ -29,6 +32,7 @@ async function makeSyntheticTree() {
 async function writeCliConfig(bbl) {
   await fs.writeFile(path.join(bbl, "cli_config.json"), JSON.stringify({ printer: {
     "Bambu Lab TEST": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
+    "Bambu Lab H3C": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
     "Bambu Lab TESTDUAL": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
   } }));
 }
@@ -53,7 +57,7 @@ test("flattenForCli rejects non-BBL vendor explicitly", async () => {
       processLeaf: "y",
       filamentLeaves: ["z"],
       profilesRoot: root,
-      tempDir: os.tmpdir(),
+      tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
       vendor: "Voron",
     }),
     /only BBL vendor is supported/i
@@ -61,14 +65,14 @@ test("flattenForCli rejects non-BBL vendor explicitly", async () => {
 });
 
 test("flattenForCli errors clearly when profilesRoot is wrong", async () => {
-  const empty = await fs.mkdtemp(path.join(os.tmpdir(), "empty-"));
+  const empty = await trackedMkdtemp(path.join(os.tmpdir(), "empty-"));
   await assert.rejects(
     flattenForCli({
       machineLeaf: "x",
       processLeaf: "y",
       filamentLeaves: ["z"],
       profilesRoot: empty,
-      tempDir: os.tmpdir(),
+      tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
     }),
     /does not contain "BBL\/machine"/
   );
@@ -80,7 +84,7 @@ test("STLManipulator flattening uses the active slicer_path profile root", async
     return;
   }
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "active-slicer-root-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "active-slicer-root-"));
   const activeApp = path.join(tempDir, "ActiveBambuStudio.app");
   const activeProfilesRoot = path.join(activeApp, "Contents", "Resources", "profiles");
   const activeBbl = path.join(activeProfilesRoot, "BBL");
@@ -132,6 +136,8 @@ test("STLManipulator flattening uses the active slicer_path profile root", async
     filament_type: ["PLA"],
   });
 
+  const fixturePath=path.join(tempDir,"fixture.3mf");
+  await fs.writeFile(fixturePath,await new JSZip().file("fixture.txt","fake 3mf").generateAsync({type:"nodebuffer"}));
   await fs.writeFile(
     activeSlicerPath,
     [
@@ -151,7 +157,7 @@ test("STLManipulator flattening uses the active slicer_path profile root", async
       "  shift",
       "done",
       "mkdir -p \"$outdir\"",
-      "printf 'fake 3mf\\n' > \"$outdir/$export_name\"",
+      `cp ${shQuote(fixturePath)} "$outdir/$export_name"`,
       "",
     ].join("\n"),
     { mode: 0o755 }
@@ -225,7 +231,7 @@ test("inherits chain: child wins on key collision, root parent fills the rest", 
     filament_type: ["PLA"],
   });
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-out-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-out-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab TEST 0.4 nozzle",
     processLeaf: "0.20mm @TEST",
@@ -275,7 +281,7 @@ test("inherits cycle is detected and reported", async () => {
       processLeaf: "p",
       filamentLeaves: ["f"],
       profilesRoot: root,
-      tempDir: os.tmpdir(),
+      tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
     }),
     /inheritance cycle detected/i
   );
@@ -297,7 +303,7 @@ test("missing parent name produces a useful error", async () => {
       processLeaf: "p",
       filamentLeaves: ["f"],
       profilesRoot: root,
-      tempDir: os.tmpdir(),
+      tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
     }),
     /Profile "ghost_parent" not found/
   );
@@ -347,7 +353,7 @@ test("include templates are applied per inherits level, under the profile's own 
   await writeProfile(bbl, "process", { name: "0.20mm @TEST", inherits: null, layer_height: 0.2 });
   await writeProfile(bbl, "filament", { name: "PLA @TEST", inherits: null, filament_type: ["PLA"] });
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-include-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-include-"));
   const flatten = async (machineLeaf) => {
     const result = await flattenForCli({
       machineLeaf,
@@ -390,7 +396,7 @@ test("missing include template is an error, not a silent fallback", async () => 
       processLeaf: "0.20mm @TEST",
       filamentLeaves: ["PLA @TEST"],
       profilesRoot: root,
-      tempDir: await fs.mkdtemp(path.join(os.tmpdir(), "flat-include-missing-")),
+      tempDir: await trackedMkdtemp(path.join(os.tmpdir(), "flat-include-missing-")),
     }),
     /includes "TEST 0\.4 template machine_start_gcode"/
   );
@@ -411,7 +417,7 @@ test("end-to-end against real BBL tree: P2S 0.4 nozzle gets its own G-code templ
     return;
   }
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-p2s-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-p2s-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab P2S 0.4 nozzle",
     processLeaf: "0.20mm Standard @BBL P2S",
@@ -443,7 +449,7 @@ test("nozzleVolumeType override produces matching-length array", async () => {
   await writeProfile(bbl, "process", { name: "p", inherits: null });
   await writeProfile(bbl, "filament", { name: "f", inherits: null });
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-out-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-out-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab TESTDUAL 0.4 nozzle",
     processLeaf: "p",
@@ -478,7 +484,7 @@ test("nozzleVolumeType the machine preset does not declare is refused", async ()
   await writeProfile(bbl, "process", { name: "p", inherits: null });
   await writeProfile(bbl, "filament", { name: "f", inherits: null });
   const flatten = (machineLeaf, nozzleVolumeType) => flattenForCli({
-    machineLeaf, processLeaf: "p", filamentLeaves: ["f"], profilesRoot: root, tempDir: os.tmpdir(), nozzleVolumeType,
+    machineLeaf, processLeaf: "p", filamentLeaves: ["f"], profilesRoot: root, tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")), nozzleVolumeType,
   });
 
   await assert.rejects(flatten("Bambu Lab TEST 0.4 nozzle", "High Flow"),
@@ -506,7 +512,7 @@ test("bedType override stamps the flattened process profile", async () => {
   });
   await writeProfile(bbl, "filament", { name: "PETG @TEST", inherits: null });
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-bed-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-bed-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab TEST 0.4 nozzle",
     processLeaf: "0.20mm @TEST",
@@ -542,7 +548,7 @@ test("machine-model bed metadata is copied onto flattened machine profile", asyn
   await writeProfile(bbl, "process", { name: "0.20mm @TEST", inherits: null });
   await writeProfile(bbl, "filament", { name: "PETG @TEST", inherits: null });
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-bed-meta-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-bed-meta-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab TEST 0.4 nozzle",
     processLeaf: "0.20mm @TEST",
@@ -555,6 +561,77 @@ test("machine-model bed metadata is copied onto flattened machine profile", asyn
   assert.equal(machine.default_bed_type, "Textured PEI Plate");
   assert.equal(machine.image_bed_type, "o");
   assert.equal(machine.not_support_bed_type, "Cool Plate");
+});
+
+test("H3C default dock capabilities flatten to one standard extruder", async () => {
+  const { root, bbl } = await makeSyntheticTree();
+  const defaults = Array(9).fill("Standard");
+  defaults[7] = "TPU285";
+  await writeProfile(bbl, "machine", {
+    name: "rack", inherits: null, instantiation: "true", printer_model: "Bambu Lab H3C",
+    nozzle_diameter: ["0.4"], default_nozzle_volume_type: defaults,
+  });
+  await writeProfile(bbl, "process", { name: "p", inherits: null });
+  await writeProfile(bbl, "filament", { name: "f", inherits: null });
+  const result = await flattenForCli({
+    machineLeaf: "rack", processLeaf: "p", filamentLeaves: ["f"],
+    profilesRoot: root, tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
+  });
+  const flat = JSON.parse(await fs.readFile(result.machinePath, "utf8"));
+  assert.deepEqual(flat.nozzle_volume_type, ["Standard"]);
+  assert.deepEqual(flat.default_nozzle_volume_type, defaults);
+});
+
+test("H3C filament_nozzles pass Studio its own names and values for each flow", () => {
+  const nozzles = [{ diameter: 0.6, flow: "tpu285" }, { diameter: 0.4, flow: "standard" }, { diameter: 0.4, flow: "high_flow" }];
+  const args = h3cNozzleArgs(readFilamentNozzles(nozzles));
+  const value = (flag) => args[args.indexOf(flag) + 1];
+  assert.equal(value("--nozzle-volume-type"), "TPU285");
+  assert.equal(value("--extruder-nozzle-volume-type"), "TPU285,Standard,High Flow");
+  assert.equal(value("--filament-volume-map"), "4,0,1");
+  assert.equal(value("--extruder-nozzle-diameter"), "0.6,0.4,0.4");
+  assert.throws(() => readFilamentNozzles([{ diameter: 0.2, flow: "tpu285" }]), /Unsupported H3C nozzle/);
+});
+
+test("H3C slices 2.85 mm TPU only for a TPU285 hotend, and 1.75 mm TPU only for the others", async () => {
+  const { root, bbl } = await makeSyntheticTree();
+  const all = ["Direct Drive Standard", "Direct Drive High Flow", "Direct Drive TPU285"];
+  const rack = Array(9).fill("Standard");
+  rack[7] = "TPU285";
+  await writeProfile(bbl, "machine", { name: "Bambu Lab H3C 0.4 nozzle", inherits: null, printer_model: "Bambu Lab H3C", nozzle_diameter: ["0.4"],
+    extruder_type: ["Direct Drive"], extruder_max_nozzle_count: ["9"], printer_extruder_variant: all, extruder_variant_list: [all.join(",")], default_nozzle_volume_type: rack });
+  await writeProfile(bbl, "process", { name: "p", inherits: null });
+  const filament = (name, diameter, variants, material = "TPU") => writeProfile(bbl, "filament", { name, inherits: null, filament_diameter: diameter === undefined || Array.isArray(diameter) ? diameter : [diameter], filament_type: [material],
+    filament_extruder_variant: variants, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"] });
+  await filament("75A", "2.85", ["Direct Drive TPU285"]);
+  await filament("85A", "1.75", ["Direct Drive Standard", "Direct Drive High Flow"]);
+  // Someone's own 2.85 mm preset, saved without the TPU285 variant. Studio goes by its thickness.
+  await filament("Mine 2.85", "2.85", ["Direct Drive Standard"]);
+  await filament("Wrong size", "1.75", ["Direct Drive TPU285"]);
+  await filament("Missing size", undefined, ["Direct Drive TPU285"]);
+  await filament("Multiple sizes", ["2.85", "1.75"], ["Direct Drive TPU285"]);
+  await filament("Wrong material", "2.85", ["Direct Drive TPU285"], "PLA");
+  await filament("Invalid size", "Infinity", ["Direct Drive TPU285"]);
+  const tempDir = trackedMkdtempSync(path.join(os.tmpdir(), "flat-tpu285-"));
+  const flatten = async (filamentLeaves, flows, extra) => {
+    const result = await flattenForCli({ machineLeaf: "Bambu Lab H3C 0.4 nozzle", processLeaf: "p", filamentLeaves, profilesRoot: root, tempDir,
+      ...(flows ? { filamentNozzles: flows.map((flow) => ({ diameter: 0.4, flow })), nozzleVolumeType: { standard: "Standard", high_flow: "High Flow", tpu285: "TPU285" }[flows[0]] } : {}), ...extra });
+    return JSON.parse(await fs.readFile(result.machinePath, "utf8")).nozzle_volume_type;
+  };
+  assert.deepEqual(await flatten(["75A"], ["tpu285"]), ["TPU285"]);
+  for (const name of ["Wrong size", "Missing size", "Multiple sizes", "Wrong material", "Invalid size"]) {
+    await assert.rejects(flatten([name], ["tpu285"]), /diameter|TPU285|1\.75 mm/);
+  }
+  assert.deepEqual(await flatten(["85A", "75A"], ["standard", "tpu285"]), ["Standard"]);
+  assert.deepEqual(await flatten(["75A", "85A"], ["tpu285", "high_flow"]), ["TPU285"]);
+  assert.deepEqual(await flatten(["85A"]), ["Standard"]);
+  assert.deepEqual(await flatten(["85A"], undefined, { nozzleVolumeType: "High Flow" }), ["High Flow"]);
+  // Studio's CLI slices the first of these for a Standard hotend and exits 0, so a mismatch must stop here.
+  for (const [filaments, flows] of [[["75A"]], [["75A"], ["standard"]], [["75A"], ["high_flow"]], [["Mine 2.85"]], [["Mine 2.85"], ["standard"]]])
+    await assert.rejects(flatten(filaments, flows), /Filament 1 is 2\.85 mm TPU.*flow "tpu285"/);
+  await assert.rejects(flatten(["85A", "75A"]), /Filament 2 is 2\.85 mm TPU/);
+  await assert.rejects(flatten(["85A"], ["tpu285"]), /Filament 1 is 1\.75 mm filament.*standard or high_flow/);
+  await assert.rejects(flatten(["75A", "85A"], ["tpu285"]), /one nozzle choice per declared filament slot/);
 });
 
 test("mismatched nozzle_volume_type entries throw (hardware invariant)", async () => {
@@ -576,7 +653,7 @@ test("mismatched nozzle_volume_type entries throw (hardware invariant)", async (
       processLeaf: "p",
       filamentLeaves: ["f"],
       profilesRoot: root,
-      tempDir: os.tmpdir(),
+      tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
     }),
     /must all match.*hardware invariant/i
   );
@@ -592,7 +669,7 @@ test("end-to-end against real BBL tree: H2S 0.4 nozzle flattens to a populated p
     return;
   }
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-h2s-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-h2s-"));
   let result;
   try {
     result = await flattenForCli({
@@ -641,7 +718,7 @@ test("end-to-end against real BBL tree: H2S 0.6 nozzle takes High Flow, A1 refus
   }
   const flatten = async (machineLeaf, processLeaf) => flattenForCli({
     machineLeaf, processLeaf, filamentLeaves: [], profilesRoot,
-    tempDir: await fs.mkdtemp(path.join(os.tmpdir(), "flat-hf-")), nozzleVolumeType: "High Flow",
+    tempDir: await trackedMkdtemp(path.join(os.tmpdir(), "flat-hf-")), nozzleVolumeType: "High Flow",
   });
   let result;
   try {
@@ -666,6 +743,29 @@ test("end-to-end against real BBL tree: H2S 0.6 nozzle takes High Flow, A1 refus
   }
 });
 
+test("end-to-end against real BBL tree: H3C TPU 75A resolves to the TPU285 hotend and TPU 85A to the others", async (t) => {
+  const profilesRoot = detectProfilesRoot();
+  try {
+    await fs.access(path.join(profilesRoot, "BBL", "filament", "Bambu TPU 75A(2.85mm) @BBL H3C.json"));
+  } catch {
+    t.skip("Installed BambuStudio profiles do not include H3C TPU285 presets");
+    return;
+  }
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-h3c-tpu-"));
+  await Promise.all([[0.4, "0.20mm Standard @BBL H3C"], [0.6, "0.30mm Standard @BBL H3C 0.6 nozzle"], [0.8, "0.40mm Standard @BBL H3C 0.8 nozzle"]].map(async ([diameter, process]) => {
+    const size = diameter === 0.4 ? "" : ` ${diameter} nozzle`;
+    const flatten = (leaf, flow) => flattenForCli({ machineLeaf: `Bambu Lab H3C ${diameter} nozzle`, processLeaf: process, filamentLeaves: [`${leaf} @BBL H3C${size}`],
+      profilesRoot, tempDir, ...(flow ? { filamentNozzles: [{ diameter, flow }], nozzleVolumeType: { standard: "Standard", high_flow: "High Flow", tpu285: "TPU285" }[flow] } : {}) });
+    const soft = await flatten("Bambu TPU 75A(2.85mm)", "tpu285");
+    const [machine, filament] = await Promise.all([soft.machinePath, soft.filamentPaths[0]].map(async (file) => JSON.parse(await fs.readFile(file, "utf8"))));
+    assert.deepEqual(machine.nozzle_volume_type, ["TPU285"]);
+    assert.deepEqual([filament.filament_id, filament.filament_diameter, filament.filament_extruder_variant], ["GFU06", ["2.85"], ["Direct Drive TPU285"]]);
+    await flatten("Bambu TPU 85A", "high_flow");
+    await assert.rejects(flatten("Bambu TPU 75A(2.85mm)"), /2\.85 mm TPU/);
+    await assert.rejects(flatten("Bambu TPU 85A", "tpu285"), /1\.75 mm filament/);
+  }));
+});
+
 test("end-to-end: H2D matches GUI-sliced ground-truth shape for nozzle_volume_type", async (t) => {
   const profilesRoot = detectProfilesRoot();
   try {
@@ -684,7 +784,7 @@ test("end-to-end: H2D matches GUI-sliced ground-truth shape for nozzle_volume_ty
     return;
   }
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "flat-h2d-"));
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-h2d-"));
   const result = await flattenForCli({
     machineLeaf: "Bambu Lab H2D 0.4 nozzle",
     processLeaf: "0.20mm Standard @BBL H2D",
@@ -712,4 +812,55 @@ test("end-to-end: H2D matches GUI-sliced ground-truth shape for nozzle_volume_ty
 
   // printer_model must agree.
   assert.equal(flat.printer_model, "Bambu Lab H2D");
+});
+
+test("stripMismatchedFlushVolumes drops template flush matrices sized for another filament count", async () => {
+  const { stripMismatchedFlushVolumes } = await import("../../dist/slicer/profile-flatten.js");
+  const oneToTwo = { wall_generator: "arachne", flush_volumes_matrix: ["0"], flush_volumes_vector: ["140", "140"] };
+  assert.equal(stripMismatchedFlushVolumes(oneToTwo, 2), true);
+  assert.equal(oneToTwo.wall_generator, "arachne");
+  assert.equal("flush_volumes_matrix" in oneToTwo, false);
+  assert.equal("flush_volumes_vector" in oneToTwo, false);
+
+  const matching = { flush_volumes_matrix: ["0", "200", "200", "0"], flush_volumes_vector: ["140", "140", "140", "140"] };
+  assert.equal(stripMismatchedFlushVolumes(matching, 2), false);
+  assert.deepEqual(matching.flush_volumes_matrix, ["0", "200", "200", "0"]);
+});
+
+test("custom filament colour merging expands single-profile overrides and keeps mixed custom/null colours positionally", async () => {
+  const { mergeCustomFilamentColours } = await import("../../dist/slicer/filament-presets.js");
+  const { resolveFilamentColoursForBundle } = await import("../../dist/slicer/profile-flatten.js");
+
+  // Single custom profile expanded across a 2-slot 3MF project: colour expands from 1 -> 2 and is not dropped.
+  const singleCompiled = mergeCustomFilamentColours(undefined, ["#F9C1BD80"], 1);
+  assert.deepEqual(singleCompiled, ["#F9C1BD80"]);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(singleCompiled, ["#111111", "#222222"], 2, true),
+    ["#F9C1BD80", "#F9C1BD80"]
+  );
+
+  // Mixed [custom, null] keeps the custom colour at slot 0 and inherits project colour at slot 1.
+  const mixedCompiled = mergeCustomFilamentColours(undefined, ["#F9C1BD80", undefined], 2);
+  assert.deepEqual(mixedCompiled, ["#F9C1BD80", undefined]);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(mixedCompiled, ["#111111", "#222222"], 2, false),
+    ["#F9C1BD80", "#222222"]
+  );
+
+  // Mixed [null, custom] with no project colours leaves slot 0 undefined (default) and keeps slot 1 custom colour.
+  const mixedNoProject = mergeCustomFilamentColours(undefined, [undefined, "#00BFFF"], 2);
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(mixedNoProject, undefined, 2, false),
+    [undefined, "#00BFFF"]
+  );
+
+  // Explicit single filament_colours expands across 2 custom_filaments slots; mismatched 1-of-2 without single-profile expansion stays mismatched.
+  assert.deepEqual(
+    mergeCustomFilamentColours(["#ABCDEF"], ["#F9C1BD80", undefined], 2),
+    ["#ABCDEF", "#ABCDEF"]
+  );
+  assert.deepEqual(
+    resolveFilamentColoursForBundle(["#ABCDEF"], ["#111111", "#222222"], 2, false),
+    ["#ABCDEF"]
+  );
 });

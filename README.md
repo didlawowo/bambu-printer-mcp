@@ -17,11 +17,20 @@ A Bambu Lab-focused MCP server for controlling Bambu printers, manipulating STL 
 
 **[Browse the documentation site](https://dmontgomery40.github.io/bambu-printer-mcp/)** for searchable setup guides, slicing and AMS guidance, and the full tool reference. It is generated from this README and the docs folder.
 
+<p align="center">
+  <a href="https://counterpart.dtmont.com/"><img src="https://raw.githubusercontent.com/DMontgomery40/bambu-printer-mcp/main/docs/images/counterpart/counterpart-strip.webp" class="cp-strip" alt="Counterpart on iPhone and Mac. Left: a scanned DAD desk sign rebuilt as a two-colour copy, ready to print, on iPhone. Centre: the Mac print sheet for a Bambu Lab P1S, showing the sliced plate from the top and from the bed side before it prints. Right: an iPhone Lock Screen Live Activity following a print at layer 106 of 212." /></a>
+</p>
+
+**Meet [Counterpart](https://counterpart.dtmont.com/), the open-source app for this server.** Scan an object with an iPhone Pro or iPad Pro, snap a photo with a ruler, or just describe the part. Counterpart builds it with the [build123d](https://github.com/gumyr/build123d) code-CAD engine on your own Mac or Linux computer (no Blender or Fusion required), shows you the top and bed side of the exact sliced file, and prints and monitors it through `bambu-printer-mcp`. For iPhone, iPad, Mac, Android, and Linux, with no tracking and no telemetry.\
+[How it works](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) · [iPhone & iPad beta on TestFlight](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux downloads](https://github.com/DMontgomery40/scan-to-make/releases)
+
 Built with help from our [contributors](./CONTRIBUTORS.md). Huge thanks to everyone sharing fixes, careful bug reports, and real printer testing!
 
 This is a stripped-down, Bambu-only fork of [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server). All OctoPrint, Klipper, Duet, Repetier, Prusa Connect, and Creality Cloud support has been removed. What remains is a focused, lean implementation for Bambu Lab hardware.
 
 ---
+
+Stock H2S chipless nozzles reporting exact status 5 are treated as configured diameter/type/flow settings, which must still match the job. This compatibility exception uses contributor evidence from firmware 01.02.00.00 (TH 02.00.19.36); it does not verify the physical nozzle or apply to other unknown-nozzle reports.
 
 ## Set up with your agent
 
@@ -51,7 +60,7 @@ an existing slicer before suggesting an install. For FULU/Orca CLI auto-slicing,
 require MCP 1.1.11+ and its matching installed profile tree (see guide).
 A slicer is not needed here to print a pre-sliced file. Configure the optional FULU
 BambuNetwork bridge only if I choose it, and explain its runtime/auth needs.
-X2D supports status and slicing; native printing requires macOS or x86-64 Linux and a locally built helper.
+X2D supports status and slicing. For native printing, use the bundled helper on macOS or install the [Linux helper](#x2d-native-transport-linux) on x86-64.
 
 If this harness does not already provide code mode or an equivalent, suggest
 a compatible code-mode integration as an optional addition. It is not required;
@@ -95,11 +104,21 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 ### Before you print
 
 - **"Start the bracket I sliced last night."**\
-  It checks the camera image before it sends the job.
+  It inspects the sliced file, printer identity, installed nozzle, and temperature ceilings before it sends the job.
 - **"What's loaded in the AMS? Print this in whatever black I have."**\
   It reads the live AMS inventory and matches the file's filaments to your trays.
 - **"Are there any errors on the printer?"**\
   It reads the printer's HMS diagnostics and explains them.
+
+## Counterpart
+
+Want a native app on top of `bambu-printer-mcp`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `bambu-printer-mcp` with zero tracking, zero telemetry, and no vendor cloud required.
+
+It uses the same **standalone headless code-CAD engine** shipped in this MCP — powered by [build123d](https://github.com/gumyr/build123d) (OpenCascade) inside a macOS Seatbelt / Linux `bubblewrap` sandbox, with a 19-example cookbook, multi-colour `project_3mf()` editing, per-pair clearance checks, and a `PURPOSE` / `use()` physics verifier for 3M VHB tape loads, tipping, and sliding — no Blender or Fusion required.
+
+- **[Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md)** — architecture, complete network/privacy accounting, build123d, prompts, physics math, and documented real prints vs software checks
+- **[Optional code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md)** — setup, confinement, script contract, `project_3mf()`, and removal (`CAD_ENABLED=0`)
+- **[Try Counterpart](https://counterpart.dtmont.com/)** · [iPhone/iPad TestFlight beta](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux releases](https://github.com/DMontgomery40/scan-to-make/releases)
 
 <details>
 <summary><strong>Start here</strong></summary>
@@ -114,6 +133,7 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 | Troubleshoot setup or configure it manually | [Installation, environment variables, and LAN reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md) |
 | Prepare a printable file or troubleshoot slicing | [Slicing guide and model routing](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md) |
 | Choose filament trays or inspect a printer | [AMS setup](#ams-automatic-material-system-setup) and [printer tools](#printer-control-tools) |
+| Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md) |
 | Edit an STL through Blender | [Blender MCP setup](#blender-mcp) |
 | See release changes or contributor credit | [Changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/CHANGELOG.md), [releases](https://github.com/DMontgomery40/bambu-printer-mcp/releases), and [contributors](./CONTRIBUTORS.md) |
 
@@ -139,6 +159,7 @@ See the [changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main
 - [Features](#features)
 - [Set up with your agent](#set-up-with-your-agent)
 - [What to ask your agent](#what-to-ask-your-agent)
+- [Counterpart](#counterpart)
 - [AMS (Automatic Material System) Setup](#ams-automatic-material-system-setup)
 - [Bambu Communication Notes (MQTT and FTP)](#bambu-communication-notes-mqtt-and-ftp)
   - [What this fork fixes](#what-this-fork-fixes)
@@ -194,8 +215,8 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 
 - Get detailed printer status: temperatures (nozzle, bed, chamber), print progress, current layer, time remaining, and live AMS slot data
 - Query live AMS inventory with resolved Bambu/Orca filament profile paths via `get_printer_filaments`. Profile suggestions use the selected slicer installation on Windows, macOS and Linux, including an explicit `BAMBU_PROFILES_ROOT`; unavailable profiles leave live inventory readable. Includes per-tray display names, match confidence (`high`/`medium`/`low`/`none`), resolution tier (`exact-model-nozzle`/`model`/`generic`/`unresolved`), and a summary with recommended auto-slice filament. Retries automatically when AMS data hasn't arrived yet (common on first MQTT push from idle printers).
-- List, upload, and delete files on the printer's SD card via FTPS
-- Capture a JPEG snapshot from the chamber camera. Supports A1, A1 mini, P1S, P1P (TCP-on-6000), and X1, X1C, X1E, P2S, H2, H2S, H2D, H2C, H2D Pro, X2D (RTSP via ffmpeg). Requires ffmpeg in PATH for the RTSP path.
+- List, download, upload, and delete files on the printer's SD card via FTPS
+- Capture a JPEG snapshot from the chamber camera. Supports A1, A1 mini, P1S, P1P (TCP-on-6000), and X1, X1C, X1E, P2S, H2, H2S, H2D, H2C, H2D Pro, H3C, X2D (RTSP via ffmpeg). Requires ffmpeg in PATH for the RTSP path.
 - Upload and print pre-sliced `.3mf` projects with checked plate selection and calibration flags. Legacy `.gcode.3mf` routes require a single external-spool-only plate; see the [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 - Slice through BambuStudio CLI with automatic BBL inheritance/include resolution, per-slot filament colours, and fallback prime-tower placement for multi-nozzle printers. Missing dependencies stop the slice; custom settings and saved project tower positions are preserved. Multi-colour slicing is verified by the contributor on BambuStudio 02.08.02.60 for Windows; older CLI versions have separate limitations. See [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 - Recognize X2D status and slice with its own installed BambuStudio preset (`BAMBU_MODEL=x2d`). On macOS and x86-64 Linux, `print_3mf` selects the native route after resolving the model, including an elicited model. Install the optional helper as described below; Windows native print requests, and Linux requests without the helper, fail before slicing or contacting the printer. Legacy FTPS and remote G-code starts remain unsupported for X2D.
@@ -204,9 +225,10 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 - Cancel, pause, and resume in-progress print jobs via MQTT
 - Skip specific objects during a running multi-object print via `skip_objects` (use `list_3mf_plate_objects` to find object IDs first)
 - Set print speed mode (`silent`/`standard`/`sport`/`ludicrous`), clear HMS/print errors, trigger AMS RFID re-read, and control H2/P2 airduct mode (`cooling`/`heating`) via MQTT
-- **Start/stop AMS filament drying** (`set_ams_drying`) on heated AMS units (AMS Pro / AMS-HT). Sends `print.ams_control` MQTT command.
+- **Declare an AMS slot's filament** (`set_ams_slot`) after a spool swap, from a Bambu filament profile name or an explicit id/type, with colour and nozzle range; refused during a job and read back from the printer. A manual declaration, not RFID proof.
+- **Start/stop AMS filament drying** (`set_ams_drying`) on heated AMS units, including the H3C AMS-3H drying zone. See [set_ams_drying](#set_ams_drying) for the two command formats.
 - Set nozzle and bed temperature via G-code dispatch over MQTT
-- Confirm print starts and positive manual heating through a human preflight prompt. Hardware-error clearing requires explicit human acknowledgment; see [hardware safety and headless configuration](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
+- Print, heating and resume start without a prompt; clearing hardware errors and resuming a file that could not be re-read still ask a person; see [hardware safety](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 - Set fan speed (part, auxiliary, chamber) and chamber light mode (on/off/flashing) via MQTT
 - Read HMS (Health Management System) diagnostics as an MCP resource at `printer://{host}/hms` — read-only error summary from the printer, with automatic settle retry
 - Start G-code files already stored on the printer
@@ -304,6 +326,16 @@ Dry-run with `resolve_3mf_ams_slots` before printing to preview the match withou
 ### AMS settle-time handling
 
 The first MQTT status push from an idle printer is often sparse (model/module info only) — AMS slot data arrives on a second push. The server's filament inventory and HMS handlers both retry after a 1.5-second settle window when the expected data isn't present in the first response. This is transparent to the caller.
+
+### Declaring a slot without RFID
+
+Third-party spools carry no RFID, so the AMS only knows what someone entered for the slot. After a spool swap, `set_ams_slot` sets it the way Bambu Studio's filament edit does, so `resolve_3mf_ams_slots` and `auto_match_ams` match the right slot:
+
+```
+"I put black PolyLite PLA in A3"  ->  set_ams_slot { "ams_id": 0, "tray_id": 2, "filament_profile": "PolyLite PLA @BBL X1C", "color": "#000000" }
+```
+
+The profile's `filament_id` becomes the slot's `tray_info_idx`, which is the id sliced files ask for. Pick the same filament profile you slice with. The result says whether the printer now reports the slot as sent (`applied`, or `unchanged` if it already did). It records what you declared and does not prove what is physically loaded.
 
 ### Checking AMS status
 
@@ -574,7 +606,21 @@ Retrieve current printer state including temperatures, print progress, layer cou
 
 Chamber status decodes the current temperature from newer firmware's packed CTC reports, including P2S, while retaining legacy chamber/frame fields.
 
+In Counterpart, a client that reads `counterpart_setup_fields` → model → `statusOnly` can add a P3C for monitoring. This entry stays separate from the printable `choices`. The printer reports progress and can be stopped. Printing, resume and spool selection stay unavailable. Uploads (including text files), deletions and accessory settings require a live MQTT identity before writing. Stop and heater-off do not wait for an identity report. A recognized serial overrides a stale model setting in the capability display. It never authorizes an operation. Discovery and setup return `statusOnlyModel` for a recognized monitor. The ordinary `model` field stays empty for that connection.
+
+Set `BAMBU_MODEL=h3c` for a Bambu Lab H3C (model ID `N10`, serial prefix `32X`). Use the H3C preset in Bambu Studio. The [H3C slicing guide](docs/SLICING.md#h3c-with-ams-3h) covers supported profiles and the LAN print path. Call `get_printer_filaments` and `resolve_3mf_ams_slots` before printing. Use the returned absolute tray numbers **28–36** for the nine AMS-3H docks in `ams_slots`. A physical hotend ID or a local tray number does not identify a print slot.
+
+With a ready USB drive, H3C LAN printing uses FTPS. Without a drive, a printer reporting internal storage support uses Bambu Studio’s networking plug-in and the macOS helper included in the npm package and the released `.mcpb` desktop extension. Keep LAN Only and Developer Mode enabled. If Studio lacks H3C presets, point `SLICER_PATH` at the executable inside a Studio installation that includes them.
+
+Use `filament_nozzles` to select one hotend for an STL or to mix diameters or Standard and High Flow hotends on one plate or within an assembly. Each entry pairs a project filament with its nozzle size and flow. The corresponding AMS-3H tray must have a matching tool at print time. We tested mixed slicing offline with Studio 2.9.2.65 and a simulated nine-dock rack.
+
+A Bambu Lab P3C is shown as `model: "P3C"` when the report identifies `N11` or returns a serial beginning `331`, from [Bambu Studio 02.09.02.62's device definition](https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/resources/printers/N11.json). Read-only status fields are checked against a contributor-supplied sanitized live P3C report (`toolRack` for its seven nozzle entries, calibrated B-type holder, and seven-tray AMS-B unit); P3C remains status-only and is not a `bambu_model` choice. Its seven independent nozzles still require separately validated filament/nozzle mapping, thermal inspection, and upload/dispatch contracts before printing or printer writes can be enabled.
+
+On an H3C or P3C, `get_printer_status` also returns `toolRack`, decoded as Bambu Studio reads it. It holds the rack's state (`holder`), each nozzle with its dock address, diameter, temperatures and the AMS slot feeding it (`nozzles`), optional nozzle swap source/target IDs (`sourceId`/`targetId`), and its rack AMS units (`rackAms`, type 6 "AMS-3H" or 7 "AMS-B"; H3C-specific AMS-3H drying zones and `dockTray` mappings remain scoped to H3C). Values Studio's code doesn't define read `unknown`. H3C status fields have been checked against firmware 01.01.03.00 and P3C read-only fields against a sanitized live report. Print checks read fresh MQTT fields independently of this display.
+
 Returns a structured object with fields including `status` (gcode_state string), `temperatures.nozzle`, `temperatures.bed`, `temperatures.chamber`, `print.progress`, `print.currentLayer`, `print.totalLayers`, `print.timeRemaining`, and `ams` (raw AMS data from the printer).
+
+On newer V2 firmware reports that include `device.extruder`, `temperatures.nozzle` follows the active extruder's packed current and target temperature (matching `counterpart_print_progress` and falling back to legacy `nozzle_temper`/`nozzle_target_temper`). On a dual-nozzle printer whose report lists both extruders (observed on an H2D running firmware `01.04.20.00`; H2D Pro, H2C, and X2D follow the same Bambu Studio `ParseV2_0` layout without separate captures), `temperatures.nozzles` adds one entry per nozzle, main first: `id` (`0` is the right/main nozzle, `1` the left/deputy nozzle, as Bambu Studio numbers them), `nozzle` (`main` or `deputy`), `actual`, `target`, and `active` (the nozzle the printer reports as current). Single-nozzle printers have no `nozzles` key. This is display data only and is never used as safety evidence.
 
 #### get_printer_filaments
 
@@ -607,9 +653,9 @@ High-signal fields:
 
 #### list_printer_files
 
-List files stored on the printer's SD card. Scans the `cache/`, `timelapse/`, and `logs/` directories and returns both a flat list and a directory-grouped breakdown.
+List files stored on the printer's SD card. Scans the top-level folder (`directories["/"]`, where H2-series printers keep print and upload files; listed in `files` as `/<name>`) and the `cache/`, `timelapse/`, and `logs/` directories, and returns both a flat list and a directory-grouped breakdown.
 
-This is a read-only query: it never creates directories. Optional directories absent from a successful root listing return empty lists. Authentication, TLS, permission, and transfer failures are reported as errors rather than empty or partial results.
+This is a read-only query: it never creates directories. Optional directories absent from a successful root listing keep empty arrays in `directories` and are also listed in `missingDirectories` so callers can tell a missing folder from an empty one. Authentication, TLS, permission, and transfer failures are reported as errors rather than empty or partial results.
 
 ```json
 {
@@ -626,7 +672,7 @@ Capture a single JPEG frame from the printer's chamber camera. Read-only.
 Two transports are wired in, picked by `bambu_model`:
 
 - **TCP-on-6000** for **A1, A1 mini, P1S, P1P**. Native protocol per [OpenBambuAPI/video.md](https://github.com/Doridian/OpenBambuAPI/blob/main/video.md): TLS on port 6000, 80-byte auth packet (`bblp` + access token), repeating 16-byte frame header + JPEG payload. The printer first replays the last frame it buffered, which after an idle period can show the chamber as it was long ago, so the tool skips that frame and returns the next live one (about 3 s). If no live frame follows within `timeout_ms`, it fails instead of returning a possibly stale image.
-- **RTSP** for **X1, X1 Carbon, X1E, P2S, X2D** and **H2, H2S, H2D, H2C, H2D Pro**. Shells out to ffmpeg with `rtsps://bblp:<token>@<host>:322/streaming/live/1 -frames:v 1`. The H2 series wasn't documented in OpenBambuAPI's `video.md` but its firmware uses the same RTSP endpoint as X1 (verified live against an H2S, 2026-04-27).
+- **RTSP** for **X1, X1 Carbon, X1E, P2S, X2D** and **H2, H2S, H2D, H2C, H2D Pro, H3C**. Shells out to ffmpeg with `rtsps://bblp:<token>@<host>:322/streaming/live/1 -frames:v 1`. The H2 series wasn't documented in OpenBambuAPI's `video.md` but its firmware uses the same RTSP endpoint as X1 (verified live against an H2S, 2026-04-27).
 
 **Requires ffmpeg in PATH** for the RTSP path. Install with `brew install ffmpeg` on macOS. Configure a trusted custom binary with the server-side `FFMPEG_PATH` environment variable, or set `MCP_ALLOW_EXECUTABLE_ARG=1` before using the `ffmpeg_path` tool argument. The TCP-on-6000 path uses native Node TLS and does not require ffmpeg.
 
@@ -643,9 +689,95 @@ Two transports are wired in, picked by `bambu_model`:
 
 Returns `{ status, format: "image/jpeg", sizeBytes, base64, savedTo?, transport }`. `transport` is `"tcp-6000"` or `"rtsps-322"` so callers can tell which path produced the frame. Pass `save_path` to also write the bytes to disk; otherwise only the base64 payload is returned.
 
+#### counterpart_print_record
+
+Use `list_jobs: true` to discover the retained job IDs before selecting an older `job_id`. Latest-job reads discover newer dispatches made by another MCP process. The process that authorized dispatch owns report writes while it is alive; after it exits, a restarted observer can take over from the saved record. Concurrent passive MCP sessions read the same disk evidence without overwriting the active recorder. Camera bytes appear once, in `structuredContent`, when `include_frames: true`.
+
+Read the flight record of a job this server dispatched, without contacting the printer. Firmware `finished` means the printer finished its commands; it does not verify the physical object.
+
+```json
+{"job_id":"optional saved record UUID", "include_frames":false}
+```
+
+Omit `job_id` for the latest job on the configured printer; ordinary printer target overrides select another saved printer. The result has `contract: "counterpart/1"`, `status: "recorded" | "unavailable"`, an optional version-1 `record`, and separate `physical` evidence. Bambu records allowlisted native report fields; other adapters retain their existing normalized observations, without inventing fields their firmware/adapter does not expose. A record is established at the existing send-authorization boundary, so a lost transport/helper reply still leaves the exact hash/mapping with `dispatch.outcome: "unconfirmed"`. A successful transport reply marks it `accepted`; a matching active firmware report marks it `observed-active`. These outcomes do not verify physical success or authorize a retry. The record retains the inspected artifact SHA-256, selected plate/hash, filament mapping/materials, timestamped allowlisted state/error/stage/AMS/temperature changes, latest state, truncation count and camera metadata. Printer names, hosts, serials, credentials, arbitrary report text and URLs are excluded; the target and dispatched job identity are hashed. Raw unknown fields remain unknown; AMS `remain: -1` is not empty. After an active report has been seen, firmware terminal reports freeze the job record so later cooling does not evict its failure evidence. Returned task/subtask execution IDs are hashed. A changed execution ID or an observed ended-to-active reprint invalidates current-progress evidence durably (a bounded one-byte marker), including same-filename reprints; explicit archived reads keep the original evidence. History before this feature or outside retained/connected observations is unavailable, not reconstructed by contacting the printer.
+
+Storage is private (directory 0700, files 0600), survives MCP restart, and is capped at ten jobs, 1 MiB/2048 report changes per job, a 64 KiB visual-observation sidecar, and 32 JPEGs of at most 512 KiB each. At most four images are returned per request. Older changes/jobs are removed; `droppedReports`, `droppedFrames` and `skippedCheckpoints` disclose gaps. `COUNTERPART_RECORD_DIR` is a trusted server environment override, never a tool-selected filesystem path. Storage failure warns on stderr and marks a record volatile; diagnostics never authorize printing, resume or another mutation.
+
+While the client monitors `counterpart_print_progress`, existing reports trigger bounded asynchronous preparation-frame candidates (up to three stage changes), a first-layer frame, a completed-first-layer follow-up when layer 2 is observed, then a snapshot at crossed ten-layer milestones and height fractions (5%, 30%, 60%, 90%). The 32-frame ring preserves baseline/first-layer evidence and the latest recorded empty-footprint anomaly. There is no additional status polling or autonomous watcher. Without a monitoring client, known layer geometry, a matching active job and a usable existing camera source, no physical verdict is inferred. Skipped heights are not backfilled. Each frame binds its ID, actual report layer/time, expected sliced Z, capture receipt/acquisition time and image SHA-256. Image acquisition must be at or after its associated report boundary; an active stream waits for a newer frame when its cached frame predates that boundary. Old cached frames, a layer/state change during acquisition, and bounded camera failures are marked unavailable. A stable reported layer is not a hardware-synchronized shutter. `include_frames:true` reads saved JPEG base64 from disk; it does not open a camera. Expected geometry is the selected 3MF plate's or inspected standalone G-code snapshot's sliced layer Z and extrusion-path XY bounds, including swept extrema for G2/G3 XY arcs, not a calibrated camera silhouette or measured flow. Oversize/unsupported G-code or missing layer reports leave geometry/correspondence unknown.
+
+`physical.status` is `unknown`, `consistent`, `suspect_no_growth` or `suspect_no_extrusion`, independently of firmware state. Without a usable client visual observation or calibrated height measurements it remains **unknown**, including after FINISH. When `physical.assessment` is present, the client worker should fetch its `frameId` and any useful `referenceFrameIds` with `counterpart_print_record` using `frame_format:"images"` and optional `frame_ids` (at most four). This returns normal MCP image content exactly once, indexed by `imageContentIndex` in frame metadata. Image format defaults to compact `view:"evidence"`; `omittedReports`/`omittedGeometryLayers` disclose omitted journal detail. `view:"record"` retains the full forensic record. The request includes the selected sliced footprint bounds, layer/height and explicit visibility/deposition criteria.
+
+The client vision worker then calls **`counterpart_print_assess`** with:
+
+```json
+{"job_id":"saved job UUID","artifact_sha256":"saved dispatch hash","frame_id":"saved frame UUID","image_sha256":"saved JPEG hash","visibility":"clear","footprint_visible":true,"deposition":"absent","attempted":true}
+```
+
+The hashes/IDs must match the saved job and image. `visibility` is `clear|dark|occluded|out_of_view|unknown`; `deposition` is `absent|present|unknown`. Set `attempted` only when the frame follows attempted object deposition, and `footprint_visible` only when sufficient expected deposition area can be judged. Optional `reference_frame_id`, `reference_visibility` and `reference_empty` provide empty-bed context. **A clearly visible empty footprint after attempted printing is sufficient for `suspect_no_extrusion`; no reference is required.** A lowered, dark or occluded reference is not proof and does not suppress a clear direct observation. Dark/occluded/unlocatable current evidence stays unknown. Merely visible material does not verify height, coverage or final success.
+
+This tool writes only bounded local visual observations (idempotently) and has no printer/camera I/O, model call or control. Observations live separately from the single-writer telemetry journal, so a worker process cannot overwrite live reports. Their result survives MCP restart and firmware FINISH. A `suspect_no_extrusion` warning stays active for the job through later unknown/dark/occluded observations and FINISH; only a later clear `present` observation with a visible footprint at a higher layer may supersede it (without proving final success). It is the first structured progress problem, with the observed layer (`physical.observedLayer`) and separate wording after firmware completion. A first-layer `unknown` observation still permits a new assessment at the crossed ten-layer checkpoint (10, 20, …), subject to fresh reports, available geometry and camera visibility. Image interpretation is the **client worker's** responsibility: the MCP does not contain an image classifier or pretend pixel change proves extrusion. Clients must consume pending assessments and should never announce a first layer is down from a counter alone. Installing these backend tools alone does not add that worker loop to an older client.
+
+A worker may also fetch the images/geometry and pass up to four calibrated height measurements to this read tool:
+
+```json
+{"measurements":[
+  {"frameId":"saved frame UUID", "visible":true, "observedHeightMm":24, "uncertaintyMm":0.5, "method":"calibrated-height"},
+  {"frameId":"another saved frame UUID", "visible":true, "observedHeightMm":24, "uncertaintyMm":0.5, "method":"calibrated-height"}
+]}
+```
+
+The MCP validates the saved frame identities/times and evaluates these **client-supplied** measurements; it runs no vision model. Two visible, sufficiently separated expected heights can support consistency, or an unchanged short observed height can support `suspect_no_growth`. Occluded, out-of-view, uncalibrated, uncertain, stale or contradictory evidence stays unknown. `consistent` concerns height in those frames only; it does not verify final shape, strength or print success. The assessment returns frame IDs and explicit limitations and is computed without altering the record. There is no automatic stop, pause, resume, model call or printer-setting change.
+
+Sensor limits: Bambu Studio v02.08.02.61 declares [P1S lidar calibration unavailable](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/resources/printers/C12.json#L37), [X1 Carbon lidar calibration available](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/resources/printers/BL-P001.json#L42), and [H2D calibration/wrapping capabilities](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/resources/printers/O1D.json#L51). These are capability/configuration facts, not deposited-height measurements. Studio parses [xcam detection options and live support bits](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/slic3r/GUI/DeviceCore/DevPrintOptions.cpp#L37) and [AMS air-print capability with firmware exceptions](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/slic3r/GUI/DeviceManager.cpp#L1112). This feature records reported evidence; it never enables a detector or assumes a capability from a model name.
+
+Validation is offline replay and mocked transports only. No real-printer physical-success claim is made.
+
+#### camera_stream_start, camera_frame, camera_stream_stop
+
+Development capability; discover these tools before using them with an installed server. Start one shared camera connection while a viewer is open, then request changed frames. The connection closes after 30 seconds without a viewer request. Snapshots reuse its latest frame. A1/P1 use the existing TLS protocol; X1/H2/P2S use one ffmpeg process for the stream lifetime.
+
+```json
+{"fps": 1, "idle_timeout_ms": 30000, "bambu_model": "p1s"}
+```
+
+Pass the usual optional `host`, `bambu_serial`, and `bambu_token` overrides to each tool. `camera_stream_start` returns `{status: "started" | "running", transport, fps, startedAt}`. Then call `camera_frame` with, for example, `{ "since_seq": 0, "wait_ms": 10000, "max_width": 300, "max_bytes": 20000 }`. A changed frame returns JPEG `base64`, `seq`, dimensions and capture time. Keep the last delivered `seq` on `unchanged`; those replies carry no image. `max_width` preserves aspect ratio; optional `max_bytes` caps JPEG bytes by downscaling further (base64 adds about one third), and `changed_only` defaults to true with a 0.02 normalized thumbnail threshold.
+
+Stop requests close the shared connection immediately, affecting every viewer of that printer; normally let idle expiry close it. Other printers keep their own connections. These tools send no motion, heating or print commands. See [the camera stream contract](docs/CAMERA-STREAM.md) for limits, cancellation, availability and lifecycle details.
+
+#### download_printer_file
+
+Download a single file from the printer's SD card via FTPS to a local path — for example a timelapse video from `timelapse/`, a log from `logs/`, or a stored print file. Read-only on the printer.
+
+The remote path follows the same rules as `delete_printer_file`: a bare name means `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` can be downloaded, and top-level files on H2-series (not X2D), H3C, A1, and A1 mini printers are named `/<name>` as `list_printer_files` reports them. Path traversal segments (`..`), empty or `.` segments, backslashes, and control characters are rejected.
+
+`save_path` is the local destination file. Its parent folder must already exist. An existing file or symlink at `save_path` is refused before contacting the printer unless `overwrite` is literally `true`. The download streams into an exclusively created `.part` file next to the destination, aborts immediately if the transfer exceeds the printer's reported size (files over 512 MiB, or with no readable size, are refused), checks the received size against the reported size, and commits into place (atomically refusing late overwrites when `overwrite` is not `true`); a failed, oversized, or short transfer leaves any previous file at `save_path` untouched and removes the partial file.
+
+```json
+{
+  "filename": "timelapse/video_2026-04-26_12-00-00.avi",
+  "save_path": "/Users/yourname/Downloads/video_2026-04-26_12-00-00.avi",
+  "overwrite": false,
+  "host": "192.168.1.100",
+  "bambu_serial": "01P00A123456789",
+  "bambu_token": "your_access_token"
+}
+```
+
+Returns a receipt with the local path, byte count, and SHA-256 of the saved file:
+
+```json
+{
+  "status": "success",
+  "remotePath": "timelapse/video_2026-04-26_12-00-00.avi",
+  "savedTo": "/Users/yourname/Downloads/video_2026-04-26_12-00-00.avi",
+  "bytes": 6647976,
+  "sha256": "…"
+}
+```
+
 #### delete_printer_file
 
-Delete a single file from the printer's SD card via FTPS. **Destructive.** Requires `confirm: true` — without it the call returns `status: "skipped"` and does not contact the printer. Path traversal segments (`..`) are rejected. Only files under `cache/`, `timelapse/`, and `logs/` can be deleted.
+Delete a single file from the printer's SD card via FTPS. **Destructive.** Requires `confirm: true` — without it the call returns `status: "skipped"` and does not contact the printer. Path traversal segments (`..`) are rejected. Only files under `cache/`, `timelapse/`, and `logs/` can be deleted, plus top-level files on H2-series printers (not X2D), named `/<name>` as `list_printer_files` reports them. A bare name means `cache/<name>`.
 
 ```json
 {
@@ -741,12 +873,12 @@ Resume a paused print job that this server inspected and started. Resume reheats
 
 1. A fresh report must show that job paused, with the inspected nozzle and filament still in place.
 2. The server downloads the job's file from the printer over FTPS and compares its SHA-256 with the inspected bytes. A P1S deletes an uploaded project once it starts printing and keeps the plate G-code it extracted, `cache/<name>_plate_<n>.gcode`, which is byte-identical to the 3MF's `Metadata/plate_<n>.gcode`. When the project is gone, the server compares that file with the inspected plate. A different file refuses the resume, and the job can no longer be resumed from here.
-3. A person confirms through MCP elicitation: the prompt names the job, its peak temperatures, materials and SHA-256. `BAMBU_REQUIRE_CONFIRMATION=0` skips this prompt, as it does for print and heating prompts.
-4. The printer is read again after the prompt, and on X2D and H2 the native helper rechecks it once more right before sending. Only then does the server send `UpdateState` with `state: "resume"`.
+3. The resume starts without a prompt when the bytes were verified. Only a file that could not be re-read asks a person; that prompt names the job, its peak temperatures, materials and SHA-256.
+4. The printer is read again, and on X2D and H2 the native helper rechecks it once more right before sending. Only then does the server send `UpdateState` with `state: "resume"`.
 
 The server keeps one resume record per printer. Cancelling the job ends it, and so does a report that the job finished, failed or went idle after it was seen running, or another job seen in its place. A later job with the same name, such as the same file reprinted from the touchscreen, is never resumed. The server watches every MQTT report it receives, not just its own reads. It doesn't see reports while its MQTT session is disconnected.
 
-The result is `{status, message, jobName, bytesVerified}`, where `jobName` is the name `counterpart_print_progress` reports. On the BambuNetwork and X2D native routes, Bambu's plug-in puts the file on the printer, so its FTPS path isn't verified. If the file can't be read back there, the resume matches the job by its unique name and returns `bytesVerified: false`, and the prompt says so. That prompt always appears, even with `BAMBU_REQUIRE_CONFIRMATION=0`, which skips only prompts for resumes whose bytes were verified. On every other route, a file that can't be re-read refuses the resume.
+The result is `{status, message, jobName, bytesVerified}`, where `jobName` is the name `counterpart_print_progress` reports. On the BambuNetwork and X2D native routes, Bambu's plug-in puts the file on the printer, so its FTPS path isn't verified. If the file can't be read back there, the resume matches the job by its unique name and returns `bytesVerified: false`, and a person is asked, with the prompt saying so. On every other route, a file that can't be re-read refuses the resume.
 
 ```json
 {
@@ -758,7 +890,7 @@ The result is `{status, message, jobName, bytesVerified}`, where `jobName` is th
 
 #### clear_hms_errors
 
-Clear HMS or print error state on the printer. Sends Bambu's `clean_print_error` MQTT command.
+After confirmation, sends Bambu's `clean_print_error` command once and requests a fresh report for the same job. Check `status` before continuing. `success` means the new report has no remaining errors. `still_present` lists remaining or new errors in `remaining_codes`. `unconfirmed` means the result could not be verified. Only codes that disappeared from a fresh report appear in `cleared_codes`. Check the physical cause at the printer. A cleared display cannot prove a fault has been repaired.
 
 ```json
 {
@@ -796,7 +928,7 @@ Set H2/P2 airduct mode to `cooling` or `heating`. This is intended for supported
 
 #### reread_ams_rfid
 
-Trigger a Bambu AMS RFID re-read for one AMS slot. This can move AMS filament; use it only when the printer is idle and unloaded.
+Trigger a Bambu AMS RFID re-read for one AMS slot. This can move AMS filament. Use it only when the printer is idle and unloaded. On H3C use `ams_id: 32` with a local `slot_id` from 0 to 8. The result `sent` only acknowledges submission. Check the next tray report.
 
 ```json
 {
@@ -868,9 +1000,80 @@ Skip specific object IDs during a running multi-object print. Use `list_3mf_plat
 }
 ```
 
+#### set_ams_slot
+
+Declare which filament an AMS slot or the external spool holds, using the LAN MQTT `ams_filament_setting` command Bambu Studio sends for slots without RFID. Choose the slot with `ams_id` (0-3, or 128-135 for an AMS-HT) and `tray_id` (0-3, only 0 on an AMS-HT), or with `slot: "external"`. On dual-nozzle printers, add `nozzle: "main"` (right) or `"deputy"` (left).
+
+On H3C use `ams_id: 32` with the **local** `tray_id` from 0 to 8. For example, local slot 8 corresponds to print tray 36. AMS-3H slot edits and RFID refreshes require an idle printer, rack and slot with a known idle zone. External slot edits are unavailable on H3C.
+
+Give one of these:
+- `filament_profile`: a Bambu filament profile name. The filament id, type, setting id and nozzle range come from it, resolved through `inherits` in the same profile tree slicing uses (including OrcaSlicer's packed profiles).
+- `tray_info_idx` with `tray_type`.
+- `clear: true`: reset the slot, as Studio's Reset does.
+
+`color` (`#RRGGBB` or `#RRGGBBAA`) is required unless clearing. `nozzle_temp_min`/`nozzle_temp_max` override the profile; they must be integers, with min <= max <= 300.
+
+The tool only changes a slot while the printer reports `IDLE` or `FINISH`, or a `FAILED` report that print dispatch also treats as an ended job (see the readiness rules above). It refuses any other state: a job preparing, running or paused, another failure, or a state it does not know. After sending, it reads fresh reports for up to 10 s and returns one of:
+- `applied`: the slot changed to what was sent.
+- `unchanged`: the slot already reported these values before the command, so the report cannot show whether the printer took it.
+- `mismatch`: the slot reports something else; the result lists the `differences`.
+- `unconfirmed`: the slot was not in a fresh report.
+
+The result also carries `previous`, the slot as reported before the command.
+
+Either way, the result says `declaration: "manual"`: the printer stores what was sent, which does not prove what is loaded. The X2D is not supported here; use `x2d_native_control` with `ams_filament_setting`. Dual-nozzle external spools follow Bambu Studio's ids but are untested on hardware.
+
+```json
+{
+  "ams_id": 0,
+  "tray_id": 2,
+  "filament_profile": "PolyLite PLA @BBL X1C",
+  "color": "#808080"
+}
+```
+
+External spool, explicit filament:
+
+```json
+{
+  "slot": "external",
+  "tray_info_idx": "GFU99",
+  "tray_type": "TPU",
+  "color": "#FFFFFF",
+  "nozzle_temp_min": 200,
+  "nozzle_temp_max": 250
+}
+```
+
+Reset a slot:
+
+```json
+{ "ams_id": 0, "tray_id": 1, "clear": true }
+```
+
 #### set_ams_drying
 
-Start or stop the AMS filament drying cycle on heated AMS units (AMS Pro / AMS-HT). The `action` parameter accepts `start` or `stop`. The `ams_id` must be an integer from 0 to 3.
+The existing LAN path, including H2C, sends `ams_control` with `start_drying` or `stop_drying` for units 0–3. This reports dispatch. Check the printer for the actual cycle state. X2D uses its native route and additionally accepts AMS-HT unit 128.
+
+**H3C and AMS-3H.** Read `get_printer_status` first. Each `toolRack.rackAms` entry can report `remoteDrying` and `zones`. Each zone lists its local `slots`, absolute print `trays`, `temperature` in °C, `humidityPercent`, `dryingState`, `dryingPhase`, `remainingMinutes` and any firmware `blockedReasons`. Missing or malformed telemetry cannot authorize a start. The rack also reports each nozzle's `dockTray`, `printSeconds`, `switchCount` and raw `wear` when available.
+
+For AMS-3H unit 32, use the reported two-slot zone with `supportsDrying: true`. On the tested H3C this was zone 0 with slots 5 and 7 (print trays 33 and 35). The seven other bays share an ambient sensor. This example assumes the drying zone contains PLA.
+
+```json
+{ "action": "start", "ams_id": 32, "zone_id": 0, "temperature": 55, "duration_hours": 8 }
+```
+
+Use `{"action":"stop","ams_id":32}` to stop the entire dryer. Omit any zone or heating settings on stop. The H3C path sends [Studio’s ams_filament_drying command](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevDryer.cpp#L260-L305) once. It never requests spool rotation or a power conflict override.
+
+Starts require whole hours (1–72), a whole temperature (45–85 °C), an idle printer and at least one reported filament. Check both spools before use. Every occupied bay must report the same supported material and a drying limit. The lower of each reported limit and the material ceiling applies (PLA 55, PETG and TPU 65, ABS/ASA/PC 80, PA6-CF 85 °C). Manual spool declarations cannot verify physical contents. A checked print also refuses a selected tray in a busy or unknown reported zone.
+
+A start returns `confirmed: true` only when a fresh report shows `drying`, matching settings and positive time remaining. Stop requires both `dryingState` and `dryingPhase` to be `off` with zero minutes remaining. For `unconfirmed`, read the zone again and check the printer before taking further action. [Reason 6](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevFilaSystem.h#L200-L212) in `blockedReasons` means a drying cycle is already in progress. It blocks another start.
+
+On H3C firmware 01.01.03.00, a short MCP test used PLA Wood and PLA Matte with a 45 °C target and a 12-hour timer. The zone entered `drying` / `heating` about 10 seconds after start. Its temperature rose from 37.0 to 39.2 °C. We stopped the cycle through MCP after 55 seconds. Three subsequent readings showed `off` / `off` and zero minutes, with the temperature falling to 38.7 °C.
+
+The timer and heater state can update separately. If the first response shows `checking`, poll `get_printer_status` for the transition instead of sending another start. Confirm the idle state on consecutive readings after a stop. RFID and manual slot writes have mock coverage only.
+
+**Conventional AMS example**
 
 ```json
 {
@@ -907,7 +1110,7 @@ Inspect a prepared sliced 3MF or textual G-code file offline before deciding wha
 
 `file_path` and explicit `bambu_model` are required; the model is never inferred from configuration. `plate_index` is zero-based and defaults to 0. Nozzle/bed checks are optional comparisons against file declarations, not observations of installed hardware. Only these five argument names are accepted; credentials, host and executable/bridge overrides are not part of this tool.
 
-The generic result has `receipt_version: "1"`, `evidence: "file-only"`, `dispatch_authorized: false`, `artifact` (`sha256`, `byte_length`, `file_format`), the requested `selection`, and the original `inspection` including declared model, nozzles, materials/used filament positions, internal plate path and checked temperature peaks. Hash and byte length identify the exact inspected snapshot; a consumer must compare them with its own artifact and selected plate. The temporary snapshot is removed, and its path is not a dispatch capability. The receipt does not prove printer readiness, physical material/nozzle contents, fit, full motion simulation or permission to print. Actual print routes still independently inspect the dispatched snapshot and require fresh hardware state and human preflight.
+The generic result has `receipt_version: "1"`, `evidence: "file-only"`, `dispatch_authorized: false`, `artifact` (`sha256`, `byte_length`, `file_format`), the requested `selection`, and the original `inspection` including declared model, nozzles, materials/used filament positions, internal plate path and checked temperature peaks. Hash and byte length identify the exact inspected snapshot; a consumer must compare them with its own artifact and selected plate. The temporary snapshot is removed, and its path is not a dispatch capability. The receipt does not prove printer readiness, physical material/nozzle contents, fit, full motion simulation or permission to print. Actual print routes still independently inspect the dispatched snapshot and require fresh hardware state.
 
 #### Print options
 
@@ -916,7 +1119,7 @@ Every print route sends the options Bambu Studio's Send dialog sends (Bambu Stud
 1. Studio's saved choice for that printer type in `BambuStudio.conf`, if the printer offers it. For example, a P1S offers only on/off for bed leveling, so a saved "auto" counts as unset.
 2. Otherwise "auto" if the printer offers it, else "on". On a P1S, flow calibration and nozzle offset calibration are hidden, so they stay "auto".
 
-Studio hard-codes vibration calibration off, first-layer inspection on and `extruder_cali_manual_mode` 0. For a P1S with nothing passed, the bridge sends `task_bed_leveling: true`, `auto_bed_leveling: 1`, `task_flow_cali: false`, `auto_flow_cali: 2`, `task_vibration_cali: false`, `task_layer_inspect: true`, `auto_offset_cali: 2` and `extruder_cali_manual_mode: 0`. An option you pass wins. `bed_leveling`/`flow_calibration` set "on" or "off", and `auto_bed_leveling`, `auto_flow_cali` and `auto_offset_cali` take 0 (off), 1 (on) or 2 (auto). On the H2/P2S LAN `project_file` route, the printer only receives flow calibration as on or off: no verified field requests "auto", so "auto" sends off, as before. The BambuNetwork and native routes carry `auto_flow_cali`. Only the printer type's own section of `BambuStudio.conf` is read; the file also holds access codes. `BAMBU_STUDIO_CONFIG` names another file, and an empty value uses no saved choices.
+Studio hard-codes vibration calibration off, first-layer inspection on and `extruder_cali_manual_mode` 0. For a P1S with nothing passed, the bridge sends `task_bed_leveling: true`, `auto_bed_leveling: 1`, `task_flow_cali: false`, `auto_flow_cali: 2`, `task_vibration_cali: false`, `task_layer_inspect: true`, `auto_offset_cali: 2` and `extruder_cali_manual_mode: 0`. An option you pass wins. H3C direct LAN printing uses `auto_offset_cali: 0` and rejects explicit nonzero values before upload. `bed_leveling`/`flow_calibration` set "on" or "off", and `auto_bed_leveling`, `auto_flow_cali` and `auto_offset_cali` take 0 (off), 1 (on) or 2 (auto). On the H2/P2S LAN `project_file` route, the printer only receives flow calibration as on or off: no verified field requests "auto", so "auto" sends off, as before. The BambuNetwork and native routes carry `auto_flow_cali`. Only the printer type's own section of `BambuStudio.conf` is read; the file also holds access codes. `BAMBU_STUDIO_CONFIG` names another file, and an empty value uses no saved choices.
 
 #### print_3mf
 
@@ -926,7 +1129,7 @@ The primary tool for starting a Bambu print. **Recommended input: a pre-sliced `
 2. If no G-code is found, attempts to auto-slice via the configured slicer. Profile preparation or slicing failures stop the operation before upload. See the slicing guide for tested CLI versions and combinations.
 3. Parses the sliced 3MF to extract the correct plate file and compute its MD5 hash.
 4. Reads slicer metadata and any explicit AMS selection to build the filament mapping.
-5. Uploads via `basic-ftp` to the model-specific location: SD root for H2/full-size A1, `cache/` for P1/X1/A1 mini/P2S. X2D `print_3mf` instead uses its checked native route on macOS or Linux, which stores the job on a ready SD card or USB stick and otherwise on internal storage (eMMC).
+5. Uploads via `basic-ftp` to the model-specific location: SD root for H2/A1/A1 mini, `cache/` for P1/X1/P2S. X2D `print_3mf` instead uses its checked native route on macOS or Linux, which stores the job on a ready SD card or USB stick and otherwise on internal storage (eMMC).
 6. Sends the correct MQTT print command for the target printer family. For H2S/H2D/H2C that means `project_file` with project-length `ams_mapping`, parallel `ams_mapping2`, and H2-compatible calibration flags.
 
 ```json
@@ -966,13 +1169,15 @@ Call an allowed read-only probe such as `{"method": "net.is_user_login", "payloa
 
 #### X2D native transport (macOS)
 
-Install Bambu Studio and its networking plug-in, plus the Apple command-line developer tools (`clang++`). The plug-in is loaded at runtime and is not redistributed. In the installed `bambu-printer-mcp` package directory, run `npm run build:native`. For a global install, locate that directory with `npm root -g`; for an extracted desktop extension, run the same command in the extension directory. Rebuild after updating the package. For Linux, see [X2D native transport (Linux)](#x2d-native-transport-linux); Windows can use status and slicing only.
+Install Bambu Studio and its networking plug-in. The npm package and the released `.mcpb` desktop extension include a universal helper for Apple silicon and Intel Macs. Counterpart installs it with the server update. The helper loads the plug-in from Studio at runtime. The plug-in stays on your Mac.
 
-The npm package and desktop bundle include `native/bambu-native-print.cpp`, `scripts/build-bambu-native.sh` and the Linux setup script, never a developer's compiled binary. The server finds the built helper relative to its installed package, regardless of the launch directory. A trusted server setting `BAMBU_NATIVE_HELPER` can select an alternate executable.
+For a source checkout or a development bundle without the helper, install the Apple command-line developer tools and run `npm run build:native` in that directory after each update. The server finds the helper relative to the installed package. A trusted server setting `BAMBU_NATIVE_HELPER` can select an alternate executable. For Linux, see [X2D native transport (Linux)](#x2d-native-transport-linux). Windows supports X2D status and slicing only.
 
-For X2D, `print_3mf` defaults to `connection_mode: "bambu_native"`; legacy `lan_mqtt_ftps` requests are redirected to it. Supply `ams_slots`, a complete project-level `ams_mapping`, or `auto_match_ams: true`. A job that uses only one external spool requires explicit `use_ams: false`; a job mixing AMS trays with the external spools maps them as `254` (left/deputy nozzle) and `255` (right/main nozzle). Raw `ams_mapping2` and nozzle/extra-option overrides are rejected before dispatch; the server derives both AMS representations from the checked structured mapping. Model/nozzle/material inspection, fresh printer-state checks, and human preflight apply before the helper receives a private snapshot. The native helper requests fresh shared printer-state authorization immediately before each print submission, including a certificate retry, and before checked heating, resume, or error-clearing commands; custom helpers must support this handshake. Stop and heater-off remain available without preflight. Native upload-only requests use the same all-plate inspection as FTPS uploads. They accept `project_name`, `preset_name`, `bed_type`, and an existing `plate_index`; AMS, nozzle, and calibration print options are rejected. Use `print_3mf` for checked print settings.
+For X2D, `print_3mf` defaults to `connection_mode: "bambu_native"`; legacy `lan_mqtt_ftps` requests are redirected to it. Supply `ams_slots`, a complete project-level `ams_mapping`, or `auto_match_ams: true`. A job that uses only one external spool requires explicit `use_ams: false`; a job mixing AMS trays with the external spools maps them as `254` (left/deputy nozzle) and `255` (right/main nozzle). Raw `ams_mapping2` and nozzle/extra-option overrides are rejected before dispatch; the server derives both AMS representations from the checked structured mapping. Model/nozzle/material inspection and fresh printer-state checks apply before the helper receives a private snapshot. The native helper requests fresh shared printer-state authorization immediately before each print submission, including a certificate retry, and before checked heating, resume, or error-clearing commands; custom helpers must support this handshake. Stop and heater-off remain available without preflight. Native upload-only requests use the same all-plate inspection as FTPS uploads. They accept `project_name`, `preset_name`, `bed_type`, and an existing `plate_index`; AMS, nozzle, and calibration print options are rejected. Use `print_3mf` for checked print settings.
 
-The helper waits for connection/certificate exchange and retries only the initial `-4030` send once. Rebuild the helper after upgrading to receive the teardown fix. A successful dispatch receipt ends the helper before plug-in cleanup can turn an accepted job into an error. If an older/custom helper crashes after dispatch, the server reports uncertainty: check the printer state and job name before retrying, because resending can duplicate a print. Previous hardware testing reached `RUNNING` on X2D; this revision is validated with mocked transport regressions and clean installs, not a new physical print. `bambu_connect` is an optional macOS handoff for user review in Bambu Connect and does not start a print. Native task, heater, and error controls retain the common safety checks; raw controls cannot bypass them. Request cancellation, stop, and heater-off interrupt pending native helpers; the server waits for process exit before releasing a checked file. A command already sent to the printer cannot be recalled by cancelling the request, so verify printer state before retrying.
+X1C can opt in to the same route with `connection_mode: "bambu_native"` on `print_3mf` or `upload_file`; its default stays `lan_mqtt_ftps` and nothing is redirected. Use it when the printer refuses direct FTPS uploads: an X1C on firmware 01.12.00.00 (LAN Only and Developer Mode on, a ready writable SD card) answered every FTPS `STOR` with `553 Could not create file.` while Bambu Studio printed normally, and an X1C `print_3mf` or `upload_file` that fails with 553 now names this route. The same inspection, AMS mapping and fresh printer-state checks apply. Native X1C printing requires a freshly reported ready SD card or USB stick unless fresh status advertises internal-printing support (`fun2` bit 0, as Bambu Studio reads it). Explicit or environment eMMC requests without that capability are refused, and storage readiness/capability is rechecked before dispatch. That X1C completed a native print on macOS (AMS slot, SD card storage); Linux and other X1C firmware are untested, and X1E is not enabled. Native controls (`x2d_native_control`, native heating and error clearing) remain X2D-only: an X1C job is stopped, paused and resumed over direct MQTT, even when the request names `bambu_native`.
+
+The helper waits for connection/certificate exchange and retries only the initial `-4030` send once. On macOS, Bambu's networking plug-in checks the calling binary's Apple code signature before signing commands when the printer's authorization control is active (Bambu Cloud / Handy enabled with LAN Only Mode off), refusing a locally built helper with `-26` (`BAMBU_NETWORK_SIGNED_ERROR`) without starting a print. Verified macOS native prints on X2D and X1C require LAN Only Mode and Developer Mode on the printer (Settings → WLAN, which disables Bambu Cloud and Handy while active); to keep Handy/cloud enabled on macOS, hand the sliced 3MF to Bambu Studio or Bambu Connect (`connection_mode: "bambu_connect"`). A successful dispatch receipt ends the helper before plug-in cleanup can turn an accepted job into an error. If an older/custom helper crashes after dispatch, the server reports uncertainty: check the printer state and job name before retrying, because resending can duplicate a print. Previous hardware testing reached `RUNNING` on X2D; this revision is validated with mocked transport regressions and clean installs, not a new physical print. `bambu_connect` is an optional macOS handoff for user review in Bambu Connect and does not start a print. Native task, heater, and error controls retain the common safety checks; raw controls cannot bypass them. Request cancellation, stop, and heater-off interrupt pending native helpers; the server waits for process exit before releasing a checked file. A command already sent to the printer cannot be recalled by cancelling the request, so verify printer state before retrying.
 
 #### X2D native transport (Linux)
 
@@ -984,7 +1189,7 @@ npx -y -p bambu-printer-mcp bambu-printer-mcp-native-setup
 
 Use the same package version as the server, for example `bambu-printer-mcp@1.2.3`; when the installation is missing or stale, the server's error names the exact command. The setup downloads the Linux plug-in that Bambu Studio itself installs, pinned to an exact version and SHA-256, and stores it with the certificates under `~/.config/bambu-printer-mcp/bambu-native` (`BAMBU_NATIVE_HOME` or `XDG_CONFIG_HOME` move it; set the same value for the server). The plug-in is not redistributed by this package, and Bambu Studio's own auto-updating copy is never used. The server finds the installation automatically and passes the plug-in and certificate paths to the helper. Rerun the setup with the server's package version after upgrading: the server refuses a helper built from another version. Only missing or changed files are downloaded again. The setup then loads the plug-in once, offline, so missing system libraries are reported during installation rather than on a stop command. `--verify` repeats these checks without network access. On Linux the server uses only this managed helper or `BAMBU_NATIVE_HELPER`; a package-local `npm run build:native` binary is not used.
 
-`--check-update` asks Bambu's plug-in service for the newest Linux plug-in and compares the `PrintParams` layout in the matching Bambu Studio header with the helper. It reports only: the setup never installs an unpinned plug-in, because a changed layout would send wrong print parameters. A pin is raised by a package release after the check passes and a hardware test.
+`--check-update` asks Bambu's plug-in service for the newest Linux plug-in and compares the `PrintParams` layout in the matching Bambu Studio header with the helper. It reports only: the setup never installs an unpinned plug-in, because a changed layout would send wrong print parameters. A pin is raised by a package release after the check passes and the offered archive and required libraries are checksum-verified. Offline plug-in loading and physical X2D printing are separate validation steps, reported with each release.
 
 Once the helper, plug-in and certificates are installed, X2D printing, upload and controls use the same routing, safety checks and authorization handshake described for macOS above. On Linux, stop and heater-off go out over the native route and MQTT at the same time, so a stuck helper cannot delay them. MQTT is sent again once every older print or heating helper for that printer has exited and the immediate MQTT attempt has settled, so none can dispatch after it; either the native route or that later MQTT send succeeding counts, and the result lists all sends under `routes`. Each MQTT send gives up after 15 seconds (`BAMBU_EMERGENCY_MQTT_TIMEOUT_MS`), so an unreachable MQTT connection cannot hold back a stop the native route already sent. A connection completing after that deadline cannot dispatch its expired command; an already queued MQTT publish is discarded by force-closing and invalidating that client. A repeated stop or heater-off is harmless. macOS keeps its native-only route. On both systems a print goes to the printer's SD card or USB stick when the printer reports one ready, so it can be reprinted from the printer and archived by tools that read the card; otherwise it goes to internal storage (eMMC), as Bambu Studio's Print button always does. `BAMBU_NATIVE_TRY_EMMC_PRINT=1` (or `0`) forces the choice. The server accepts only the pinned plug-in checksums; `BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1` is a trusted override for testing another build at your own risk. Without a complete installation, Linux keeps its previous behavior: X2D status and slicing work, stop, pause and heater-off use MQTT, and native print requests name the setup command before contacting the printer. Bambu publishes the Linux plug-in for x86-64 only; other architectures keep the MQTT behavior.
 
@@ -1010,9 +1215,20 @@ Dry-run the AMS match without uploading or starting a print. The tool reads `Met
 }
 ```
 
+#### list_3mf_plates
+
+List a designer's 3MF plates as Bambu Studio shows them when the file is opened, before slicing. A downloaded kit's six plates are six plates here too. For each plate it gives `index` (from 0, so `slice_stl`'s `slice_plate` is `index + 1`), `name`, the `objects` on it, and `sliced` (whether the file already holds its G-code). To draw each plate from the open 3MF standard alone, `build_items` lists the root `3D/3dmodel.model` build items on it (0-based, in build order), and `parts` lists each model part of its objects once: `object_id` (the mesh object), `path` when that mesh is in another model part (`p:path`, e.g. `/3D/Objects/object_1.model`), `build_object_id` (the root object a build item places), `name`, `filament` (1-based, the project filament it prints in) and `painted: true` when slicer painting recolours some of its facets. Negative parts, modifiers and support blockers are not listed. It also gives `plate_count` and the file's `title`, `designer` and `licence` when they're set. A plain 3MF with no plate metadata is one plate. `include_thumbnails` adds each plate's own preview from the file. Read-only.
+
+```json
+{
+  "three_mf_path": "/Users/yourname/Downloads/kit.3mf",
+  "include_thumbnails": true
+}
+```
+
 #### list_3mf_plate_objects
 
-List object IDs from a sliced 3MF plate. Use this before `skip_objects` so you pass real Bambu object IDs instead of display-order guesses.
+List the objects of a sliced 3MF plate that the printer can skip, one per copy, with each copy's `identify_id` from `Metadata/slice_info.config`, as Bambu Studio's skip dialog lists them. Use this before `skip_objects` so you pass real Bambu object IDs instead of display-order guesses.
 
 ```json
 {
@@ -1063,18 +1279,33 @@ If the project does not match those assumptions, the tool fails fast with a stru
 
 #### Counterpart tools (`counterpart/1`)
 
-[Counterpart](https://github.com/DMontgomery40/scan-to-make) (Scan to Make) reads printers through a small contract that this server and [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server) share. Each tool declares an `outputSchema` and returns `structuredContent`, plus the same JSON as text for older clients. An error is returned as text only, because MCP clients check `structuredContent` against the schema even on errors. `counterpart_printer_info` and `counterpart_print_progress` take the usual optional `host`, `bambu_serial`, `bambu_token` and `bambu_model` (default `BAMBU_MODEL`) arguments.
+[Counterpart](https://github.com/DMontgomery40/scan-to-make) (Scan to Make) reads printers through a small contract that this server and [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server) share. Each tool declares an `outputSchema` and returns `structuredContent`, plus the same JSON as text for older clients. An error is returned as text only, because MCP clients check `structuredContent` against the schema even on errors. Other tools return an error's details in `structuredContent` (`status`, `retryable`, `suggestion`, `message`). When the printer refuses a print, the error also carries a stable `code`: `printer-command-rejected`, `printer-not-ready`, or `printer-upload-failed` when the file didn't reach the printer and no print command was sent, so a client can act on the code rather than the wording. A `print_3mf` call made with a progress token reports its LAN upload as MCP progress: `progress` is bytes sent, `total` the file's bytes, and `_meta["counterpart/stage"]` is `"upload"`, at most once per whole percent. `counterpart_printer_info` reports `capabilities.slicing` (`supports`, `copies`, `orient`), so a client can offer those choices without knowing the slicer. `counterpart_printer_info` and `counterpart_print_progress` take the usual optional `host`, `bambu_serial`, `bambu_token` and `bambu_model` (default `BAMBU_MODEL`) arguments.
 
-- **`counterpart_printer_info`** returns `{contract, server: {name, version}, printer: {kind: "bambu", model, serial, host}, capabilities}`. `capabilities` lists progress, layers, the camera transport (`bambu-tcp` for A1/P1, `rtsp` for X1, P2S, H2 and X2D, `none` without a model), `filaments: "ams"`, pause, resume, cancel, `print3mf` and `gcode` (false on X2D). It sends nothing to the printer and never returns the access code.
+- **`counterpart_printer_info`** answers from configuration without contacting the printer, including when called with `configured_only: true`. It returns `{contract, server: {name, version}, printer: {kind: "bambu", model, displayName, serial, host}, capabilities}`. `displayName` is the model with its maker ("Bambu Lab P1S"), to show as given; it and `model` are absent when the model is unknown. `capabilities` lists progress, layers, the camera transport (`bambu-tcp` for A1/P1, `rtsp` for X1, P2S, H2 and X2D, `none` without a model), `cameraStream: true` for supported camera models, `diagnostics: true` (this server has `counterpart_diagnostics`), `filaments: "ams"`, pause, resume, cancel, `print3mf` and `gcode` (false on X2D). It sends nothing to the printer and never returns the access code.
+- **`counterpart_self_check`** returns `{contract, server: {name, version}, ok, checks: [{name, ok, version?, message?}]}`: one check that the running server is its installed package's version, one per runtime dependency in `package.json` (it resolves from this install and loads, and the installed version meets an exact pin, `^` or `~` range), and `bambu-node patch`: every hunk of the bundled patch is in the installed bambu-node (a read-only reverse dry run, as postinstall checks), and it reads an H2D version report in memory as only the patched module can. Run it after an update; `ok` is false when any check fails. It sends nothing to the printer.
+- **`counterpart_diagnostics`** returns this server's own diagnostics for a bug report, `{package, version, files: [{name, content, truncated}], notes}`, for a client to add to its own export without knowing any log path. `files` are relative paths with UTF-8 text: `server.json` (package, version, Node.js, platform), `printers.json` (the configured printer's id, host, serial, model, connection route and whether an access code is set; firmware is not read), `settings.json` (this server's `BAMBU_*`, `SLICER_*`, `CAD_*` and similar settings), `slicer.json` (slicer type, path, profiles and the version its macOS bundle or AppImage name gives; the slicer is never run), `cad.json` (CAD runtime status), `tool-errors.log` (recent failed calls: tool and error, never arguments), `server-stderr.log` (this run's stderr, including MQTT and connection messages). The Bambu network plug-in and native helper logs are left out: other programs write them, and they can hold secrets this server cannot recognise. Optional `printer` (a serial or host) limits `printers.json` to that printer; optional `max_bytes` (default 4,194,304, at most 8,388,608) bounds the names, contents and notes together, keeping each file's newest lines. Redaction fails closed: the configured secrets and secret arguments go wherever they appear, also URL-encoded, JSON-escaped or base64; logged objects are redacted by key, and an object whose field names a secret loses its other values; settings show values only for known non-secret settings (any other only as `[set]`); and any log line that names a secret, in any spelling or encoding, is withheld whole as `[line withheld: may contain a secret]` with the lines that continue it, keeping its time and level. Serial numbers, error codes, firmware versions and whether a secret is set stay. A secret this server never held, on a line that names no secret, is the one thing it cannot recognise. A missing log is a note, never an error. It sends nothing to the printer.
+- **`package.json` `counterpart`**: `{contract: "counterpart/1", notes, autoUpdate}`, readable with `npm view bambu-printer-mcp counterpart` before a client downloads a version. `notes` is one sentence about that release; `autoUpdate: false` asks clients not to install it automatically.
+- **`counterpart_print_route`** reads or changes how prints and Stop/Pause/Resume reach the printer: `{route, mode, type, choices, savedTo}`, where `route` is `lan` (the local network, in the configured `BAMBU_DEFAULT_CONNECTION_MODE`) or `cloud` (Bambu Cloud through the [FULU bridge](docs/FULU.md)). Pass `route` to change it; the next print and control use it at once, and it is written to the `.env` in the server's working directory when one exists (`savedTo`, otherwise `null`). It is not part of the shared contract: it has no `outputSchema`, and mcp-3D-printer-server has no Bambu Cloud route.
 - **`counterpart_print_progress`** returns `{contract, observedAt, state, job?, temps?, activeFilament?, problems}` from the printer's MQTT reports, which this server keeps while it is connected. A held session is answered from that cache without any printer traffic, and `observedAt` is when the printer sent the report. The server asks the printer for a full report only to fill an empty cache, and at most once every five minutes after the printer has been quiet that long. A printer that sends no report within 8 seconds is `offline`.
-  - `state`: `IDLE` is `idle`, `PREPARE`/`SLICING` `preparing`, `RUNNING` `printing`, `PAUSE` `paused`, `FINISH` `finished` and `FAILED` `failed`. A `FAILED` job with `0300400C` ("The task was canceled.") in `print_error`, or in X2D's `fail_reason`, is `cancelled`. Any other or missing `gcode_state` on a connected printer is `busy`.
+  - `state`: `IDLE` is `idle`, `PREPARE`/`SLICING` `preparing`, `RUNNING` `printing`, `PAUSE` `paused`, `FINISH` `finished` and `FAILED` `failed`. A `FAILED` job with `0300400C` ("The task was canceled.") in `print_error` or `fail_reason` is `cancelled`. This display state alone cannot authorize a new job. Any other or missing `gcode_state` on a connected printer is `busy`.
   - `job` (not for idle, busy or offline): `name` is `subtask_name`, else the basename of `gcode_file` (a raw G-code print reports only its file path; that basename is the `jobName` the print returns); `id` is `task_id`, omitted when it is the LAN placeholder `"0"`; `progress` is `mc_percent`; `remainingSec` is `mc_remaining_time` (minutes) × 60; `layer`/`totalLayers` appear once the printer reports a total; `stage` is Bambu Studio's words for `stg_cur` ("Heatbed preheating", "Auto bed leveling").
   - `temps`: nozzle and bed `{actual, target}`, and `chamber` from the H2 chamber controller or the X1 sensor. On H2 and X2D the nozzle is the active extruder's, from `device.extruder`. P1 and A1 printers have no chamber sensor, so it is omitted.
-  - `activeFilament`: the loaded spool's `material` and `#RRGGBB` `color`. `slot` is the index `ams_slots` uses: `amsId × 4 + tray` for an AMS, the unit id (128 and up) for an AMS-HT, and `"ext"` for the external spool, or `"254"` (left) / `"255"` (right) on dual-nozzle H2D, H2C and X2D. On H2 and X2D it comes from the active extruder's report.
-  - `problems`: a non-zero `print_error` as 8 hex digits, such as `07008011`, and each HMS entry as `AAAA_BBBB_CCCC_DDDD`, such as `0300_1800_0001_0003`. Severity follows Bambu's HMS level: fatal is `fatal`, serious `error`, common `warning` and info `info`. Each HMS problem links to Bambu's page for that code. Messages come from the English HMS tables bundled with the pinned Bambu Studio release; `scripts/generate-hms-messages.mjs` turns them into `src/safety/hms-messages.ts` and the stage words into `src/printers/bambu-stages.ts`. A model without its own table, such as the P1S, gets the text the other tables share. A code none of them has falls back to the user's own Bambu Studio download: `hms_en_<serial prefix>.json`, then `hms_en.json`, in the `hms` folder next to `BambuStudio.conf` (see `BAMBU_STUDIO_CONFIG`). Those files are read only, and Bambu's text is passed through unchanged. Codes that Bambu lists for a printer without text are reported as `info`.
-- **`counterpart_make_3mf`** takes `{parts: [{stl_path, name, filament?}], out_path}` and writes a new 3MF for multi-colour printing. The parts become one assembly: they keep their relative positions, and each part prints with its own filament number (by default part 1 uses filament 1, part 2 filament 2, and so on). Slice it with `slice_stl` and one `load_filaments` profile per filament number, then print it with `print_3mf` and `ams_slots` or `ams_mapping`. The file holds one assembly rather than one object per part, because Bambu Studio 02.08.02.61's CLI arranges separate objects apart, reports G-code path conflicts between stacked objects when arranging is off, and refuses `load_filament_ids` for 3MF input. It never overwrites a file. The result lists `path`, `objects`, `filaments` (the highest filament number) and each part's triangle count.
+  - `activeFilament`: the loaded spool's `material` and `#RRGGBB` `color`. `slot` is the index `ams_slots` uses: `amsId × 4 + tray` for a conventional AMS, 28–36 for an H3C AMS-3H, the unit id (128 and up) for an AMS-HT, and `"ext"` for the external spool, or `"254"` (left) / `"255"` (right) on dual-nozzle H2D, H2C and X2D. On H2 and X2D it comes from the active extruder's report.
+  - `problems`: a non-zero `print_error` as 8 hex digits, such as `07008011`, and each HMS entry as `AAAA_BBBB_CCCC_DDDD`, such as `0300_1800_0001_0003`. Severity follows Bambu's HMS level: fatal is `fatal`, serious `error`, common `warning` and info `info`. Each HMS problem links to Bambu's page for that code. Messages come from the English HMS tables bundled with the pinned Bambu Studio release; `scripts/generate-hms-messages.mjs` turns them into `src/safety/hms-messages.ts` and the stage words into `src/printers/bambu-stages.ts`. A model without its own table, such as the P1S, gets the text the other tables share. A code none of them has falls back to the user's own Bambu Studio download: `hms_en_<serial prefix>.json`, then `hms_en.json`, in the `hms` folder next to `BambuStudio.conf` (see `BAMBU_STUDIO_CONFIG`). If `SLICER_PATH` selects Bambu Studio, the server also looks in that installation's bundled `hms` folder for each missing table entry. The local files supply display text only. Only the pinned per-model list can classify a serious or common code with blank text as `info`.
+- **`counterpart_discover_printers`** listens for Bambu printers' own SSDP announcements on UDP 2021 for `duration_ms` (default 4000, 500–15000) and sends one M-SEARCH: `{contract, network, printers: [{kind: "bambu", source: "ssdp", name, host, serial, model?, firmware?}]}`. `model` is the `bambu_model` value the announced DevModel or the serial prefix names (none for the X1, which `bambu_model` doesn't take). An announcement counts only from a private IPv4 address that names itself as its `Location`. `network` is `unavailable` when another app (Bambu Studio) holds the port. It never connects to or authenticates with a printer.
+- **`counterpart_setup_fields`** says what this server needs to drive a printer, so a client can offer setup without printer tables of its own: `{contract, server, kinds: [{kind: "bambu", label, env, cameraSnapshot, fields}], model?}`. `cameraSnapshot: true` says `camera_snapshot` reads the printer's camera with only the settings the fields write, so a client's setup check can ask for a picture as well as the status (RTSP models still need ffmpeg, as `camera_snapshot` always does); every kind declares it. Each field names its form role (`host`, `serial`, `model`, `secret`), the `.env` variable to write (`PRINTER_HOST`, `BAMBU_SERIAL`, `BAMBU_MODEL`, `BAMBU_TOKEN`) and its older `aliases`, which this server reads first (a client writing the variable removes them), a label and hint, and whether it is required. The model field lists the `bambu_model` choices with Bambu's names and `fromSerial`, the model each three-character serial prefix names. Pass `serial` to get that model as `model`. `slicer` reports the slicer this server would run (type, path, whether it is there, and the Bambu profiles folder) with the `SLICER_TYPE`, `SLICER_PATH` (`input: "path"`) and `BAMBU_PROFILES_ROOT` fields, each required only when what it defaults to is missing. It sends nothing to a printer and returns no secret.
+- **`counterpart_design_context`** gives the designer the selected model, build volume, temperature limits and slicing constraints, plus recent tools and loaded spools when available. Each tool can include a diameter, flow and dock. Each spool can include a material, product and RGB colour. With `configured_only: true` it answers without contacting the printer. `inventory: "unknown"` means no usable live report. A partial report leaves unknown fields out. These hints never authorize printing.
+- **`counterpart_propose_filaments`** proposes which loaded AMS spool prints each of a model's colours, before slicing. Pass `filaments` (`index`, `name`, `colour` `#RRGGBB`, `material`), the `painted` slots no part names, `sliced: true` for an already-sliced file and, at print time, the person's `chosen` spools. It reads the live AMS once and returns:
+  - `trays`: the spools to choose from, each with `label` (`A2`, as Bambu Studio labels trays), `name` (Bambu Studio's colour name and the product, "Sunflower Yellow PLA Basic", from the configured slicer's `filaments_color_codes.json`), `colour`, `material`, `filamentId`, `feed`, `sliceable` and, when one resolves, `profile` (the filament profile path `slice_stl` takes in `load_filaments`). An unsliced model lists only spools with a filament profile.
+  - `proposal`: per filament, the nearest spool in OKLab colour with the asked-for material preferred, and a `verdict`: `same-colour` (within 0.08), `closest` (that colour isn't loaded; `note` says so, "White isn't loaded. Closest loaded: A2 Sunflower Yellow PLA Basic."), `no-colour` or `none`. A sliced file's material is a hard rule. One print feeds from one `feed`.
+  - `mapping`: every filament slot, painted ones included, to its spool, when the proposal or the person's choice can print; `problems` (`code`, `message`, `index`) says why not, such as `spool-changed`, `sliced-material`, `mixed-feeds` or `material-not-loaded`.
 
-`print_3mf` also returns `subtaskName`, the `subtask_name` it sends with the job, when it starts a 3MF with the LAN `project_file` command: an STL or 3MF sliced by `slice_stl`, and any 3MF on H2, P2S and A1. On H2 and P2S it also returns `taskId`, the `task_id` sent with the job; other models send `task_id: "0"`. A client can match `counterpart_print_progress` reports to its own print with these. Pre-sliced `.gcode.3mf` files on P1, X1 and A1 mini (sent as a G-code file), the X2D native route, and the BambuNetwork and Bambu Connect routes return neither.
+  `get_printer_filaments` trays carry the same `label` and person-readable `spool_name`.
+
+  For Bambu printers, `counterpart_print_progress` reports the active slot, its display label, material and swatch when known. An optional `activeFilament.name` comes with `nameSource`. A value of `rfid` requires a tagged spool and an unambiguous product and colour match in Studio’s catalogue, including opacity. A value of `manual` comes from a user-entered `spool_name` passed to `set_ams_slot` and confirmed by reading back the declared filament. The server keeps that name locally and omits it if the evidence is missing. Clearing, removal, an observed change or a new declaration invalidates the saved assignment. If you swap two untagged spools with identical settings while disconnected, declare the new spool again.
+- **`counterpart_make_3mf`** takes `{parts: [{stl_path, name, filament?}], out_path, layout?}`. The default assembly keeps the parts’ relative positions. On printers advertising `plateLayout`, `layout: "plate"` instead places each STL as an independent object in a new 3MF. Parts that share one spool should use the same filament number. See [H3C plate layout](docs/SLICING.md#h3c-with-ams-3h). Use `slice_stl` with one `load_filaments` profile per group and `print_3mf` with `ams_slots` or `ams_mapping`. The tool never overwrites a file. Its result lists `path`, `objects`, `filaments` and each part’s triangle count.
+
+`print_3mf` also returns `subtaskName`, the `subtask_name` it sends with the job, when it starts a 3MF with the LAN `project_file` command: an STL or 3MF sliced by `slice_stl`, and any 3MF on H2, P2S, A1 and A1 mini. On H2 and P2S it also returns `taskId`, the `task_id` sent with the job; other models send `task_id: "0"`. A client can match `counterpart_print_progress` reports to its own print with these. Pre-sliced `.gcode.3mf` files on P1 and X1 (sent as a G-code file), the X2D native route, and the BambuNetwork and Bambu Connect routes return neither.
 
 </details>
 
@@ -1118,7 +1349,7 @@ Inspect the slicer settings embedded in a saved 3MF template or in an extracted 
 }
 ```
 
-This returns a compact summary of the high-signal settings such as printer preset, default print profile, filament profiles, layer height, infill density, shell counts, support mode, and bed type. It accepts either `source_path` or `template_name`. For 3MF inputs it also writes the extracted settings blob to a temp path so the result can be reused directly.
+This returns a compact summary of the high-signal settings such as printer preset, default print profile, filament profiles, layer height, infill density, shell counts, support mode, and bed type. It accepts either `source_path` or `template_name`. For 3MF inputs it also writes the extracted settings blob to a temp path so the result can be reused directly, and returns `own_process`. With `source_path`, pass the slice's other arguments too (`slicer_profile`, `template_name`, `template_3mf_path`, `layer_height`, `wall_loops`, `sparse_infill_density`, `quality`, `strength`). `own_process` is then true when that `slice_stl` call prints the process the 3MF carries (a designer's project) unchanged. A 3MF with no slicer settings returns `raw_key_count` 0 and no extracted path; a file that can't be read is an error.
 
 #### slice_with_template
 
@@ -1154,6 +1385,8 @@ Slice an STL or 3MF file using an external slicer and return the path to the out
 
 `slicer_path` and `slicer_profile` fall back to the `SLICER_PATH` and `SLICER_PROFILE` environment variables when omitted. Per-call `slicer_path` overrides require `MCP_ALLOW_EXECUTABLE_ARG=1`.
 
+**A slicer that waits on a window:** on macOS each Bambu Studio, OrcaSlicer or FULU slice runs with an empty home folder of its own (`CFFIXED_USER_HOME` under `TEMP_DIR`), so macOS's "reopen windows?" question after a slicer crash can't stop it. On macOS, a Bambu-compatible slicer that still uses no CPU and writes nothing for `SLICER_STALL_SECONDS` (default 20, 0 turns it off) is stopped, and the error's `structuredContent.code` is `slicer-waiting-on-dialog`. Nothing is sent to the printer. Open the slicer once, answer what it shows, quit it and slice again.
+
 You can provide either `template_3mf_path` or `template_name` when you want to slice from a saved template. `template_name` resolves through the local template registry directory configured for the server.
 
 For printing on a Bambu printer, the recommended workflow is: export a sliced 3MF from your selected Bambu-compatible slicer, then pass that output path to `print_3mf`.
@@ -1165,12 +1398,12 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `uptodate` | boolean | Update 3MF configs to latest BambuStudio presets |
-| `repetitions` | number | Number of copies to print |
+| `repetitions` | number | Total STL copies, using the CLI's `--clone-objects`; do not also pass `clone_objects`. Copies may span plates, and `print_3mf` prints one selected plate per call. For 3MF repetitions, choose `slice_plate` explicitly. |
 | `orient` | boolean | Auto-orient model for optimal printability |
 | `arrange` | boolean | Auto-arrange objects on the build plate |
 | `ensure_on_bed` | boolean | Lift floating models onto the bed |
 | `clone_objects` | string | Clone counts per object, comma-separated (e.g. `"1,3,1,10"`) |
-| `skip_objects` | string | Object indices to skip, comma-separated (e.g. `"3,5,10"`) |
+| `skip_objects` | string | `identify_id`s of the object copies to skip, comma-separated (e.g. `"78,92"`); `list_3mf_plates` gives them per plate as `instances` |
 | `load_filaments` | string | Filament profile paths, semicolon-separated |
 | `load_filament_ids` | string | Filament-to-object mapping, comma-separated. STL input only: Bambu Studio's CLI refuses it for a 3MF, where each object or part names its own filament (see `counterpart_make_3mf`) |
 | `nozzle_volume_type` | string | Installed nozzle flow type: `standard` or `high_flow` (default: `BAMBU_NOZZLE_VOLUME_TYPE`, else the preset's Standard default). `high_flow` uses the presets' High Flow values, such as the filament's High Flow max volumetric speed, and is refused if the machine preset declares no High Flow variant. Also on `slice_with_template`. |
@@ -1184,11 +1417,16 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | `min_save` | boolean | Produce smaller output 3MF (faster uploads) |
 | `skip_modified_gcodes` | boolean | Ignore stale custom gcodes in the 3MF |
 | `slice_plate` | number | Which plate to slice (0 = all plates, default: 0) |
+| `quality` | string | `draft`, `standard` or `fine`: the server picks the layer height for the nozzle in use (0.28 and 0.12 mm on 0.4 mm; standard keeps the preset) |
+| `strength` | string | `standard`, `strong` or `max`: the server picks walls and infill (at least 4 walls and 25%, or 6 and 40%; a process that already has more keeps it; standard keeps the process as it is) |
 | `layer_height` | number | Layer height in mm, such as 0.28, 0.2 or 0.12; at most the nozzle diameter |
 | `wall_loops` | integer | Number of walls, 0 to 1000 |
 | `sparse_infill_density` | string | Sparse infill density, such as `"15%"` |
+| `enable_support` | boolean | Turn support generation on or off |
+| `support_type` | string | `normal(auto)`, `tree(auto)`, `normal(manual)` or `tree(manual)` |
+| `support_threshold_angle` | integer | Overhang threshold for automatic supports, 0 to 90 degrees (0 lets the slicer decide) |
 
-`layer_height`, `wall_loops` and `sparse_infill_density` are written as a process override on top of the machine and process preset the tool resolves, using Bambu Studio's keys and string forms (`"0.2"`, `"2"`, `"15%"`). Every other preset value, and the machine preset, stay as resolved, and your own profile files are not changed. They work with every Bambu-compatible slicer, including remote `orca-slicer-api` slicing, and are refused for PrusaSlicer, Slic3r and Cura.
+`quality` and `strength` let a client send the person's choice without slicer numbers; an explicit `layer_height`, `wall_loops` or `sparse_infill_density` wins over them. `layer_height`, `wall_loops`, `sparse_infill_density` and the three support arguments are written as a process override on top of the machine and process preset the tool resolves, using Bambu Studio's keys and string forms (`"0.2"`, `"2"`, `"15%"`). Every other preset value, and the machine preset, stay as resolved, and your own profile files are not changed. They work with every Bambu-compatible slicer, including remote `orca-slicer-api` slicing, and are refused for PrusaSlicer, Slic3r and Cura.
 
 **Example: Slice with auto-orient and 3 copies**
 ```json
@@ -1215,11 +1453,58 @@ These defaults reduce stale-profile problems; inspect downloaded models and thei
 </details>
 
 <details>
+<summary><strong>Optional code-CAD engine</strong></summary>
+
+### Code-CAD
+
+This MCP includes an optional headless design engine built on **build123d**, with trimesh and Manifold for mesh checks. It supports dimensioned parts and script-based captured-mesh work, saving editable Python, named dimensions, STL, and STEP for solid designs without starting Blender or Fusion. Nothing is downloaded until you explicitly call `cad_setup` with `install: true`. Allow about **1.5 GiB** for its isolated Python, packages and download cache; the exact size varies by platform. It needs `uv`, plus macOS Seatbelt or Linux `bubblewrap`; it refuses to run without confinement.
+
+Why include it: a local comparison made a bottle-holder cavity at 65.800 × 28.800 mm, changed its height by exactly 1 mm with one parameter edit in 137 seconds, and exported an articulated unicorn in 657 seconds where two recorded Blender attempts reached 901 seconds without a model. Initial holder worker passes took 238–893 seconds; this is not a speed guarantee. The unicorn still had dimension and pose errors. These few runs do not establish general superiority, reliable articulation or physical print fit. Both holders collided with an oversized raw scan; numerical checks exposed that rather than silently resizing it.
+
+**Don't want it?** Set `CAD_ENABLED=0` in the MCP's environment and restart the MCP. Its CAD tools, prompt and advertised capability disappear; printer tools and the existing Blender/Fusion bridges stay available. To remove a downloaded environment, stop the MCP and move its CAD data folder to Trash (default locations and `CAD_DATA_DIR` are in [the CAD guide](docs/CAD.md)). Your saved model outputs are separate. Leaving it disabled installs nothing and starts no Python.
+
+#### cad_status
+
+Read the pinned version, Python path, platform and readiness. After an engine update or a change in the disk number macOS reports, the server can verify an unchanged runtime again without installing or downloading anything. It checks storage and repeats the confined Python build and STL and STEP round trip. A changed interpreter or dependency lock still requires setup.
+
+#### cad_setup
+
+Check only by default. `{"install":true}` installs a pinned isolated environment in the MCP's data directory and proves a confined small build plus STL/STEP round trip. On macOS it requires an internal disk with file ownership enabled. USB/network data volumes are refused before installation because the experiment found native-import stalls there; nothing is re-signed.
+
+#### cad_run
+
+Read the `cad_design` prompt first. Supply `script` or a saved `script_path`, `output_dir`, and `name`. Scripts declare literal `P = {...}` parameters and a `build()` function returning a build123d shape. One later call with `script_path` and `parameters` changes a dimension and rebuilds. Each run creates a new subfolder and preserves its source/parameter checkpoint, even on failure. The result contains STL/STEP paths, measured geometry, validity checks, six orthographic views, a perspective view and a contact sheet with the perspective view large beside the six; `next` says to read the perspective view before the next change, and `printed` carries whatever the script wrote with `print()` (up to 4000 characters), so a design can report a number it computed.
+
+Explicit `inputs: [{"name": "scan", "path": "/allowed/scan.stl"}]` snapshots the files a script may read as `INPUTS["scan"]`. For a mesh-only edit, use `mode: "mesh"` and return `trimesh.Trimesh`: it exports and validates STL plus renders, with `step: null` and a clear reason. For captured meshes, the injected `load_scan` helper takes explicit source units and an up-axis, converts coordinates to millimetres/Z-up, and grounds the mesh without fitting its size. Cleanup choices and labels belong to the caller’s rules; the MCP supplies execution, mesh libraries, checks and renders.
+
+For a multi-colour result, `build()` returns `project_3mf()`: a new project of named parts with filaments and plates, or (with `project_3mf("kit")` on a declared input 3MF, in `mode: "mesh"`) an edit that adds, replaces, renames or recolours parts and keeps the designer's print settings, painting, plates and other files byte for byte. The run writes `<name>.3mf` with the same writer as `counterpart_make_3mf` and returns `three_mf` and `three_mf_project` (each plate's parts and filaments, read back from the file). See [docs/CAD.md](docs/CAD.md#multi-colour-3mf-projects).
+
+`cad_status` and `cad_setup` expose `storage.expected_download_bytes`, `expected_installed_bytes` and cached measured `installed_bytes`; the first two are fresh-install budget estimates, not remaining transfer sizes. Setup failures carry `structuredContent.code`, `message`, `suggestion` and `retryable`, so clients do not parse wording.
+
+Runs wait for the environment's execution slot up to their own total timeout and return `queue_wait_ms`. Mark the selected result with `final: true`: each run's script-protected `cad-result.json` keeps the flag, full validation and artifact paths for recovery after restart. Check `status`, `valid` and the checks as well as `final`. A solid design also declares `PURPOSE` (what it is for, what it holds, what carries the load, where its user is) and `use()` (itself as used, with the held object and the surface it meets); the run returns `purpose`, with each requirement evaluated on that assembly and the loads at each mount computed from it, and `ready`. `final: true` is recorded only when the design is ready; otherwise `final_refused` says why. Mesh mode and 3MF projects keep the earlier rule. Pass `role: "check"` for a fit-check part or reference export: every receipt records `role` (`"design"` when absent), a check run is never final, and every valid run that is not final carries `draft_reasons` saying why. See [docs/CAD.md](docs/CAD.md#purpose-and-the-design-as-used).
+
+Unchanged declared inputs reuse immutable content-hash bundles, with `snapshot_bytes_added` and `snapshot_bytes_reused` in the result. Keep the referenced `.cad-inputs` bundles with saved designs. Previews now use depth cues and feature edges to reveal windows and recesses without a heavy renderer.
+
+#### cad_examples
+
+The code engine's cookbook: nineteen worked build123d designs from simple to complex (cable clip, wall hook, drawer divider, organiser tray, plant pot, knurled knob, phone stand, swept headphone hook, lofted tool handle, shelf bracket, broom grip, desk-edge cable holder, threaded jar, desk-clamp headphone hook, bag clip, hinged box, bistable clicker, chainmail, trigger capo), each modelled on the best bought version of the thing, with what it is for, its concept, the published sizes it used and its script. Without arguments it lists them by purpose (`use_for`) with the pattern each shows; with `name` it returns one record and script. The `cad_design` prompt names every example by its purpose in one line, so a design worker chooses the one made for the nearest request before it chooses a mechanism. Read-only; needs no CAD runtime. The scripts are in `src/cad/examples/`.
+
+#### cad_check_fit
+
+Check a model and reference STL with an explicit rigid transform. Returns interference volume and minimum surface gap, without quietly scaling a scan. Open/nonmanifold meshes are refused. A gap of zero includes intentional floor contact, so choose clearance checks to match the interface you actually want to measure. Like `cad_run`, a check waits for the engine's execution slot up to its `timeout_ms` and returns `queue_wait_ms`, so several can be sent at once.
+
+See [CAD setup, confinement, script contract and removal](docs/CAD.md) for configuration, examples and limits.
+
+</details>
+
+<details>
 <summary><strong>Advanced Tools</strong></summary>
 
 ### Advanced Tools
 
 #### Blender MCP
+
+Blender Lab MCP 1.0.3 export receipts are accepted from structured or JSON-encoded stdout, alongside community servers returning plain text. Request/path matching, finite STL validation and no-overwrite publication still apply.
 
 Use a standard stdio Blender MCP server with `BLENDER_MCP_COMMAND` and
 `BLENDER_MCP_ARGS`. For the common Blender MCP server, install `uv` and its
@@ -1227,6 +1512,18 @@ matching Blender addon, enable the addon, and start its connection inside
 Blender. Set the command to your full `uvx` path and the argument array to
 `["blender-mcp"]`. The Claude Desktop extension also offers these two optional
 settings. Printer tools work without Blender configured.
+
+`blender_mcp_setup` checks the MCP for Blender add-on that the configured
+package needs, when the bridge is that package run with `uvx`: which add-on file
+Blender loads (for the running Blender's version), its protocol and the one the
+package expects, whether Blender is listening, and the running add-on's own
+`get_addon_status`. It changes nothing. With `{"update": true}` it stages the
+add-on with the package's own installer (`mcp-for-blender install-addon`) at the
+inspected version, checks that the installed and staged files are both regular
+MCP for Blender add-ons and that the staged one carries the expected protocol,
+keeps the old file as a backup next to it, and renames the new one into place.
+It never starts, stops or edits Blender: re-enable the add-on or restart Blender
+to load it. Another bridge reports `supported: false` and keeps its own installer.
 
 1. Call `blender_mcp_status` with `{"connect": true}` to initialize the server
    and discover its tools and input schemas. A connected MCP server does not
@@ -1292,14 +1589,36 @@ Design a part from scratch in Autodesk Fusion through
 free personal-use licence, are yours: this server never installs or requires
 Fusion, and printer tools work without it.
 
-Install exactly commit `19b9f1e95192`. Copy the repository's `addon/` folder at
-that commit to `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/Fusion360MCP`,
-set the add-in to **Run on Startup**, and add these settings next to the Blender
-ones in your env file:
+The bridge and its setup pin [DMontgomery40/fusion360-mcp-server](https://github.com/DMontgomery40/fusion360-mcp-server) at commit
+`86a3016a5a5b`: faust-machines' server and add-in with document binding, which
+`fusion_mcp_new_design`'s `bind_document` needs, while that change is reviewed
+upstream.
+
+On macOS, `fusion_mcp_setup` sets it up. Without arguments it reports, changing
+nothing: whether Fusion is installed, whether the add-in in
+`~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/Fusion360MCP`
+is at the pin and runs on startup, whether the login item that gives Fusion
+`FUSION_MCP_PORT` is installed, and whether this server has its Fusion settings.
+With `{"install": true}` it installs what is missing:
+
+- the add-in from the pinned commit's archive, after checking every file against
+  its SHA-256 (a symlink, an extra file or a changed byte installs nothing), set
+  to **Run on Startup**. An add-in already at the pin is left in place;
+- a login LaunchAgent, `com.scantomake.mac.fusion-port`, that runs
+  `launchctl setenv FUSION_MCP_PORT 9877` at login, because Fusion opened from the
+  Dock never reads this server's env file;
+- the settings this server is missing, added to its own `.env` after a copy of
+  the file. A configured `FUSION_MCP_COMMAND` is kept with its arguments, so a
+  reviewed local runtime isn't replaced. The running server uses them at once.
+
+It never starts or quits Fusion; `fusion_mcp_status` checks the connection. On
+other systems, or by hand: copy the repository's `addon/` folder at that commit
+to the AddIns folder above, set it to **Run on Startup**, and add these settings
+next to the Blender ones in your env file:
 
 ```bash
 FUSION_MCP_COMMAND=uvx
-FUSION_MCP_ARGS='["--from","git+https://github.com/faust-machines/fusion360-mcp-server@19b9f1e95192","fusion360-mcp-server","--mode","socket"]'
+FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]'
 FUSION_MCP_TIMEOUT_MS=180000
 FUSION_MCP_HOST=localhost
 # The default here; Blender's MCP add-on holds the add-in's own default, 9876.
@@ -1312,8 +1631,8 @@ the pinned arguments above. `FUSION_MCP_HOST` and `FUSION_MCP_PORT` reach the
 server; the child process gets only `FUSION_*` settings, never printer access
 codes.
 
-The bridge uses port 9877 when `FUSION_MCP_PORT` is unset, as PRD §8.9 and
-Counterpart do. The add-in and the faust server default to 9876, which Blender's
+The bridge uses port 9877 when `FUSION_MCP_PORT` is unset, matching
+Counterpart. The add-in and the faust server default to 9876, which Blender's
 MCP add-on also uses, and while Blender holds that port the add-in can't listen
 there. The bridge passes the port to the faust server. The add-in reads
 `FUSION_MCP_PORT` from Fusion's environment, and Fusion started from the Dock or
@@ -1323,12 +1642,23 @@ FUSION_MCP_PORT=<port>`. To start Fusion yourself, run the same command. If Fusi
 is already open on the default port, quit it first, because `--env` takes effect
 only when the app starts.
 
-1. `fusion_mcp_status` returns `{configured, connected, addinReachable, fusionRunning, tools[]}`,
+1. `fusion_mcp_status` returns `{configured, connected, responsive, state, reason, addinReachable, fusionRunning, tools[]}`,
    plus `launched`, `pin`, the server's `server` info and any `error`.
    `addinReachable` is true only when the `Fusion360MCP` add-in answers its own
    `ping` on `FUSION_MCP_HOST:FUSION_MCP_PORT`; Blender's MCP add-on, which also
    defaults to port 9876, doesn't count, so it can't hide a stopped Fusion.
-   `connected` is true only when the add-in answers the server's `ping`. With
+   After ping and the design read, a fresh no-op `execute_code` probe traverses the
+   pinned add-in's mutation snapshots and command handler without editing or opening a
+   document. `responsive: true` and `state: ready` require its fresh receipt;
+   `state: starting` comes from Fusion's own `Application.isStartupComplete` flag.
+   A sign-in or update dialog that prevents the probe from answering cannot be
+   distinguished from a hang; readiness stays unverified.
+   A timeout or failed probe reports `unresponsive`, `connected: false` and a plain
+   `reason`. No open design is reported separately as `activeDesign: false` with a
+   reason to open one. The probe is capped at five seconds, including MCP connection
+   and discovery; the initial port check and optional launch wait are separate.
+   This checks the command path, not whether every future design operation will succeed.
+   With
    `{"launch": true}`, it starts Fusion on macOS (`open -a "Autodesk Fusion" --env FUSION_MCP_PORT=<port>`)
    when it is not running and waits up to 90 seconds for the add-in.
 2. `fusion_mcp_call` takes `{tool_name, arguments?, timeout_ms?}` and passes the
@@ -1388,6 +1718,23 @@ Resources follow the MCP resource protocol and can be read by calling `ReadResou
 - `printer://{host}/hms` -- HMS and error diagnostics from the latest status payload. Returns connection state, printer status, explicit HMS payloads when present, and shallow raw fields whose names indicate errors, failures, warnings, or HMS data.
 
 **Example:** To read the status of the default printer, use URI `printer://192.168.1.100/status`. The host segment must match a configured printer IP; the server uses `PRINTER_HOST` if the default URI template is used.
+
+### Design guidance
+
+The server carries manufacturing judgment for agents that design or edit a model to print. It is served as MCP prompts, so the client attaches each piece when it applies; the server's `instructions` tell any client they exist.
+
+- `fdm_design` -- for every design or model-editing task. Plan how the object prints as part of the design: geometry, orientation, supports, colours and assembly, using the actual printer, filaments and slice. It keeps what the person asked for and judges overhangs, bridges and supports locally, with no fixed 45-degree or bridge-length ban. It also carries the everyday judgement for sizes (look published dimensions up, keep size, print correction and fit apart), for parts that hold something (compliant first, bending in the layer plane, strain by duty), for printed fasteners, and for stating support, fit and hold claims only with the check or slice number that shows them.
+- `fdm_fit` -- whenever a part meets a real object or another part: choose each fit by what that interface has to do (drop in and lift out, slide, locate, grip, clamp, snap, press in), why filament prints fit the way they do, mechanisms that absorb size uncertainty, cited starting clearances, and what to report per interface.
+- `fdm_flexures` -- whenever a part must flex, grip, snap, clip, spring, or hold something by bending: compliant architectures, strain chosen by duty, material and layer direction, bite at the forced opening, heat and creep.
+- `fdm_multicolor` -- when several colours or support materials share a print: filament transitions across layers, colour placement, plate scheduling and flushing.
+- `fdm_assembly` -- when a split, accent insert, joint or printed fastener could materially improve the result.
+- `fdm_after_slice` -- a separate review turn after `slice_stl`, before presenting the manufacturing recommendation: keep, revise, or validate one specific uncertainty, using the returned `slicer_result`.
+- `fdm_slicing` -- for every design or model-editing task, next to `fdm_design`: how this server's configured slicer (`SLICER_TYPE`) orients a model and generates supports, and how to check a choice with a checkpoint `slice_stl`. Its text follows the slicer: Bambu Studio's auto-orient and `enable_support`, or plainly that a slicer here doesn't orient or take support settings.
+- `guidance://fdm/capability-guidance` (resource) -- planning bands and sources for bridges and overhangs, for when one is consequential and there is no sufficiently specific measured capability for the printer, material and profile.
+- `guidance://fdm/fit-by-function` (resource) -- the same text as the `fdm_fit` prompt, in resource form for clients that read resources.
+- `design_guidance` (tool) -- the same on-demand texts by name (`fdm_fit`, `fdm_flexures`, `fdm_assembly`, `fdm_multicolor`, `fdm_after_slice`, `fdm_capability`), for a design worker that is given tools but not prompts or resources. `fdm_design` and `cad_design` tell such a worker to read `fdm_fit` and `fdm_flexures` this way when they apply. Read-only.
+
+mcp-3D-printer-server serves the same guidance.
 
 </details>
 
@@ -1466,3 +1813,7 @@ Thank you to **[FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https:
 Some printer command surfaces and workflow priorities were informed by [Bambuddy](https://github.com/maziggy/bambuddy), an AGPL-3.0 Bambu Lab printer management project. This project does not vendor Bambuddy code.
 
 </details>
+
+### Print dispatch truth (`counterpart/1`)
+
+An error from `print_3mf` or `upload_gcode` carries `structuredContent.printOutcome`: `not-sent` means no print command was handed to a transport (including fresh-report timeouts, preparation failures and upload failures); `unknown` means a command may have reached the printer; `rejected` means the printer refused the command. A file upload alone is not a print command. Clients use this field, never error wording or firmware codes, to distinguish “Not started” from a print that needs checking. Missing or unrecognized values cannot prove nothing was sent. Other structured error fields remain compatible.

@@ -1,3 +1,5 @@
+import {SaxesParser} from 'saxes';
+import {trackedMkdtemp} from '../support/temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -9,7 +11,7 @@ import { flattenForCli, detectProfilesRoot } from '../../dist/slicer/profile-fla
 
 // Exercise profile preparation and the emitted CLI arguments; never run a real slicer.
 async function fixture(t, slicerType = 'bambustudio') {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-profile-safety-'));
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'cli-profile-safety-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const profiles = path.join(root, 'BambuStudio.app', 'Contents', 'Resources', 'profiles');
   const bbl = path.join(profiles, 'BBL');
@@ -34,7 +36,8 @@ async function fixture(t, slicerType = 'bambustudio') {
   const executable = path.join(root, 'BambuStudio.app', 'Contents', 'MacOS', 'BambuStudio');
   const capture = path.join(root, 'args.json');
   await fs.mkdir(path.dirname(executable), { recursive: true });
-  await fs.writeFile(executable, `#!${process.execPath}\nconst fs = require('fs'); const path = require('path'); const args = process.argv.slice(2); fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(args)); fs.copyFileSync(args[args.length - 1], ${JSON.stringify(capture)} + '.input'); fs.writeFileSync(path.join(args[args.indexOf('--outputdir') + 1], args[args.indexOf('--export-3mf') + 1]), 'fixture output');\n`, { mode: 0o755 });
+  const fallback=await new JSZip().file('fixture.txt','fixture output').generateAsync({type:'base64'});
+  await fs.writeFile(executable, `#!${process.execPath}\nconst fs = require('fs'); const path = require('path'); const args = process.argv.slice(2); fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(args)); const settings = args.includes('--load-settings') ? args[args.indexOf('--load-settings') + 1].split(';') : []; if (settings[1]) fs.copyFileSync(settings[1], ${JSON.stringify(capture)} + '.process.json'); fs.copyFileSync(args[args.length - 1], ${JSON.stringify(capture)} + '.input'); const custom = args.includes('--load-custom-gcodes') ? args[args.indexOf('--load-custom-gcodes') + 1] : undefined; if (custom) fs.copyFileSync(custom, ${JSON.stringify(capture)} + '.custom.json'); const output = path.join(args[args.indexOf('--outputdir') + 1], args[args.indexOf('--export-3mf') + 1]); const canned = ${JSON.stringify(capture)} + (custom ? '.paused.3mf' : '.sliced.3mf'); if (fs.existsSync(canned)) fs.copyFileSync(canned, output); else fs.writeFileSync(output, Buffer.from(${JSON.stringify(fallback)},'base64'));\n`, { mode: 0o755 });
   const saved = Object.fromEntries(['BAMBU_PROFILES_ROOT', 'BAMBU_SLICER_PROFILE_DIRS', 'BAMBU_CLI_FLATTEN'].map(k => [k, process.env[k]]));
   t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   process.env.BAMBU_PROFILES_ROOT = profiles;
@@ -795,7 +798,9 @@ for (const slicerType of ['orcaslicer', 'orcaslicer-bambulab']) {
     assert.deepEqual(args.slice(args.indexOf('--clone-objects'), args.indexOf('--clone-objects') + 2), ['--clone-objects', '3']);
     const input = args.at(-1);
     assert.notEqual(input, f.stl, 'the original STL is not modified');
-    assert.deepEqual(stlBounds(await fs.readFile(f.capture + '.input')).map(size => Math.round(size * 1000) / 1000), [40, 40, 40]);
+    const transformedBytes = await fs.readFile(f.capture + '.input');
+    assert.equal(transformedBytes.length, 84 + transformedBytes.readUInt32LE(80) * 50, 'transformMeshForCli writes binary STL');
+    assert.deepEqual(stlBounds(transformedBytes).map(size => Math.round(size * 1000) / 1000), [40, 40, 40]);
     assert.deepEqual(stlBounds(await fs.readFile(f.stl)).map(size => Math.round(size)), [10, 10, 10]);
 
     // A Z rotation alone is safe and keeps its flag.
@@ -823,14 +828,51 @@ for (const slicerType of ['orcaslicer', 'orcaslicer-bambulab']) {
   });
 }
 
-test('BambuStudio keeps its transform and repetition flags unchanged', async t => {
+test('BambuStudio keeps transforms, defaults --ensure-on-bed on scale/tilt, and clones STL copies while slicing all plates', async t => {
   const f = await fixture(t, 'bambustudio');
   await f.slice({ scale: 4, rotate: 90, rotateX: 90, rotateY: 30, arrange: true, repetitions: 3 });
   const args = await f.args();
-  for (const [flag, value] of [['--scale', '4'], ['--rotate', '90'], ['--rotate-x', '90'], ['--rotate-y', '30'], ['--repetitions', '3']]) {
+  for (const [flag, value] of [['--scale', '4'], ['--rotate', '90'], ['--rotate-x', '90'], ['--rotate-y', '30'], ['--clone-objects', '3'], ['--slice', '0']]) {
     assert.deepEqual(args.slice(args.indexOf(flag), args.indexOf(flag) + 2), [flag, value]);
   }
+  assert.equal(args.includes('--ensure-on-bed'), true, 'scale/tilt defaults --ensure-on-bed on Bambu Studio');
   assert.equal(args.at(-1), f.stl);
+  assert.equal(args.includes('--repetitions'), false, 'Bambu rejects repetitions greater than one with slice-all');
+});
+
+test('BambuStudio auto-enables --ensure-on-bed for scale, rotate_x and rotate_y unless explicitly disabled', async t => {
+  const f = await fixture(t, 'bambustudio');
+  const project = await f.project(1);
+  for (const [label, opts, file] of [
+    ['STL scale < 1', { scale: 0.5, orient: false, arrange: true }, f.stl],
+    ['STL scale > 1', { scale: 2 }, f.stl],
+    ['STL rotateX', { rotateX: 90 }, f.stl],
+    ['STL rotateY', { rotateY: 45 }, f.stl],
+    ['3MF scale < 1', { scale: 0.5, orient: false, arrange: true }, project],
+    ['3MF rotateX', { rotateX: 90 }, project],
+  ]) {
+    await f.slice(opts, undefined, file);
+    assert.equal((await f.args()).includes('--ensure-on-bed'), true, `${label} must add --ensure-on-bed`);
+  }
+  for (const [label, opts, file] of [
+    ['explicit ensureOnBed: false', { scale: 0.5, ensureOnBed: false }, f.stl],
+    ['Z-rotation only', { rotate: 90 }, f.stl],
+    ['no-op scale 1', { scale: 1 }, f.stl],
+    ['no transform', { orient: false, arrange: true }, f.stl],
+  ]) {
+    await f.slice(opts, undefined, file);
+    assert.equal((await f.args()).includes('--ensure-on-bed'), false, `${label} must not add --ensure-on-bed`);
+  }
+});
+
+test('BambuStudio rejects two competing STL copy counts and preserves selected-plate 3MF repetitions', async t => {
+  const f = await fixture(t, 'bambustudio');
+  await assert.rejects(f.slice({repetitions: 2, cloneObjects: '3'}), /either repetitions or clone_objects/);
+  const project = await f.project(1);
+  await f.slice({repetitions: 2, slicePlate: 1}, undefined, project);
+  const args = await f.args();
+  assert.deepEqual(args.slice(args.indexOf('--repetitions'), args.indexOf('--repetitions') + 2), ['--repetitions', '2']);
+  assert.equal(args.includes('--clone-objects'), false);
 });
 
 test('a Bambu-style CLI failure names its reason from a fresh result.json or its exit code', async t => {
@@ -849,11 +891,10 @@ console.error('Errors'); process.exit(206);
   process.env.FAKE_RESULT_JSON = JSON.stringify({ return_code: -52, error_string: 'Some objects are located over the boundary of the heated bed.' });
   await assert.rejects(slice(), /the slicer exited with code 206 \(Some objects are located over the boundary of the heated bed\. \[-52\]\)/);
 
-  // macOS writes no result.json; an old one from an earlier run must not be reused.
+  // macOS writes no result.json; an earlier run's must not be reused. Each slice has its own folder, removed when the
+  // slice fails, so this run's reason comes from its own exit code.
   delete process.env.FAKE_RESULT_JSON;
-  const stale = path.join(f.root, 'out', 'result.json');
-  const old = new Date(Date.now() - 60_000);
-  await fs.utimes(stale, old, old);
+  assert.deepEqual(await fs.readdir(path.join(f.root, 'out', 'slices')), [], "the failed slice's folder is gone");
   await assert.rejects(slice(), /the slicer exited with code 206 \(a plate is empty or has no object fully inside it; arrange the model or place it on the plate \[-50\]\)/);
 });
 
@@ -914,4 +955,105 @@ test('print-sheet arguments are validated and written in Bambu Studio string for
   }
   // The remote API slices the uploaded process preset, which carries the override.
   assert.doesNotThrow(() => validateRemoteSliceOptions({ processOverrides: { wall_loops: '3' } }));
+});
+
+test('support arguments are validated and written in Bambu Studio string forms', async () => {
+  const { parseProcessOverrides, SUPPORT_TYPES } = await import('../../dist/slicer/process-overrides.js');
+  assert.deepEqual(parseProcessOverrides({ enable_support: true, support_type: 'tree(auto)', support_threshold_angle: 35 }, 0.4),
+    { enable_support: '1', support_type: 'tree(auto)', support_threshold_angle: '35' });
+  assert.deepEqual(parseProcessOverrides({ enable_support: false }, 0.4), { enable_support: '0' });
+  assert.deepEqual([...SUPPORT_TYPES], ['normal(auto)', 'tree(auto)', 'normal(manual)', 'tree(manual)']);
+  for (const bad of [{ enable_support: 1 }, { enable_support: 'true' }, { support_type: 'tree' }, { support_type: 'organic' },
+    { support_threshold_angle: 91 }, { support_threshold_angle: -1 }, { support_threshold_angle: 30.5 }]) {
+    assert.throws(() => parseProcessOverrides(bad, 0.4), /enable_support|support_type|support_threshold_angle/, JSON.stringify(bad));
+  }
+});
+
+// Files Bambu Studio 02.08.02.61 wrote itself (macOS CLI, 20 mm cube, Nov 6 2026): a project whose
+// Metadata/custom_gcode_per_layer.xml holds a colour change at 0.6 mm and a pause at 1.0 mm (layer 5),
+// and the CLI's own output after slice_stl added a pause before layer 8 (1.6 mm).
+const STUDIO = (name) => new URL(`../fixtures/studio-02.08.02.61/${name}`, import.meta.url);
+async function studioProject(f, plates = 1) {
+  const designer = await JSZip.loadAsync(await fs.readFile(STUDIO('designer-colour-change-and-pause.3mf')));
+  const zip = new JSZip();
+  for (const [name, entry] of Object.entries(designer.files)) {
+    // The fake CLI never reads the input; only the files this server reads before slicing are kept.
+    if (entry.dir || /^Metadata\/(project_settings\.config|plate_\d+\.gcode(\.md5)?)$/.test(name)) continue;
+    zip.file(name, await entry.async('nodebuffer'));
+  }
+  if (plates > 1) {
+    const settings = await designer.file('Metadata/model_settings.config').async('string');
+    const plate = /<plate>[\s\S]*?<\/plate>/.exec(settings)[0];
+    zip.file('Metadata/model_settings.config', settings.replace(plate, plate + '\n  ' + plate.replace('key="plater_id" value="1"', 'key="plater_id" value="2"')));
+  }
+  const file = path.join(f.root, `designer-${plates}.3mf`);
+  await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+  await fs.copyFile(STUDIO('designer-colour-change-and-pause.3mf'), f.capture + '.sliced.3mf');
+  await fs.copyFile(STUDIO('paused-output.3mf'), f.capture + '.paused.3mf');
+  return file;
+}
+const customGcodes = async (f) => JSON.parse(await fs.readFile(f.capture + '.custom.json', 'utf8'));
+
+test('a pause request keeps the colour change and pause Bambu Studio saved in the project', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f);
+  await f.slice({ pauseAtLayers: [8], slicePlate: 1 }, undefined, input);
+  const info = await customGcodes(f);
+  assert.equal(info.mode, 'SingleExtruder');
+  assert.deepEqual(info.gcodes.map(g => [g.type, Number(g.print_z.toFixed(4)), g.color]),
+    [['ColorChange', 0.6, '#FF0000'], ['PausePrint', 1, ''], ['PausePrint', 1.6, '']]);
+  assert.equal((await f.args())[(await f.args()).indexOf('--slice') + 1], '1');
+});
+
+test('without a pause request the CLI keeps the project\'s own custom G-codes, so none are passed', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f);
+  await f.slice({}, undefined, input);
+  assert.equal((await f.args()).includes('--load-custom-gcodes'), false);
+});
+
+test('pauses on a multi-plate project need one plate, or the other plates would lose their own', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f, 2);
+  for (const options of [{ pauseAtLayers: [8] }, { pauseAtLayers: [8], slicePlate: 0 }]) {
+    await assert.rejects(f.slice(options, undefined, input), /one plate at a time/);
+    await assert.rejects(fs.access(f.capture), { code: 'ENOENT' }, 'refused before any slice');
+  }
+  // Plate 2 has no entries of its own in the project; only the requested pause is passed.
+  await f.slice({ pauseAtLayers: [8], slicePlate: 2 }, undefined, input);
+  assert.deepEqual((await customGcodes(f)).gcodes.map(g => [g.type, Number(g.print_z.toFixed(4))]), [['PausePrint', 1.6]]);
+});
+
+test('supertack_plate reaches the CLI as Bambu Studio\'s own "Supertack Plate" bed type', async t => {
+  // curr_bed_type's enum key (Bambu Studio 02.08.02.61 PrintConfig.cpp:437-445). A real slice with it on Nov 6
+  // wrote plate_1.json bed_type supertack_plate and heated the bed to the SuperTack temperature.
+  for (const [bed, key] of [['supertack_plate', 'Supertack Plate'], ['engineering_plate', 'Engineering Plate']]) {
+    const f = await fixture(t);
+    await f.slice({ bedType: bed });
+    assert.equal(JSON.parse(await fs.readFile(f.capture + '.process.json', 'utf8')).curr_bed_type, key);
+  }
+});
+
+test('sliced 3MF XML escapes quoted compatibility lists before return and cache restore',async t=>{
+  const {parseStringPromise}=await import('xml2js');
+  const f=await fixture(t);
+  const zip=new JSZip();
+  zip.file('[Content_Types].xml','<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>');
+  zip.file('_rels/.rels','<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+  zip.file('3D/3dmodel.model','<?xml version="1.0"?><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>');
+  const original='"Bambu Lab X1 Carbon 0.4 nozzle";"A & B <printer>"';
+  zip.file('Metadata/model_settings.config',`<?xml version="1.0"?><config>\n <object id="1">\n <metadata key="compatible_printers" value="${original}"/>\n <metadata key="name" value="Already &amp; valid"/>\n </object>\n</config>`);
+  const gcode='M83\nG1 X1 Y1 E1\n';zip.file('Metadata/plate_1.gcode',gcode);
+  await fs.writeFile(f.capture+'.sliced.3mf',await zip.generateAsync({type:'nodebuffer'}));
+  for(let i=0;i<2;i++){
+    const result=await f.slice();const produced=await JSZip.loadAsync(await fs.readFile(typeof result==='string'?result:result.path));
+    for(const entry of Object.values(produced.files)){
+      if(entry.dir)continue;const text=await entry.async('string');
+      if(/\.(?:xml|model|rels)$/i.test(entry.name)||(/\.config$/i.test(entry.name)&&text.trimStart().startsWith('<'))){assert.doesNotThrow(()=>new SaxesParser().write(text).close(),entry.name);await assert.doesNotReject(parseStringPromise(text),entry.name);}
+    }
+    const settings=await parseStringPromise(await produced.file('Metadata/model_settings.config').async('string'));
+    assert.equal(settings.config.object[0].metadata[0].$.value,original);
+    assert.equal(settings.config.object[0].metadata[1].$.value,'Already & valid');
+    assert.equal(await produced.file('Metadata/plate_1.gcode').async('string'),gcode);
+  }
 });

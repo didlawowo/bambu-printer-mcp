@@ -1,0 +1,185 @@
+# Counterpart and the standalone code-CAD engine
+
+**[Counterpart](https://counterpart.dtmont.com/)** ([github.com/DMontgomery40/scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is an open-source app that sits on top of `bambu-printer-mcp` and `mcp-3D-printer-server`. Walk around an object with an iPhone or iPad Pro LiDAR scanner, take a photo with a ruler, describe a part in plain words, or paste a MakerWorld, Printables, or Thingiverse link. Counterpart cleans up or designs the part on your own computer, shows top and bed-side renders of the exact sliced file before you print, and monitors the job through whichever printer MCP you run.
+
+Everything that knows about printers, slicers, filaments, firmware, and CAD lives in the MCP servers — not in the app. You can use the entire code-CAD engine, prompt pack, and physics verifier from Claude, Codex, or any other MCP client without ever installing Counterpart.
+
+- **Website & setup:** [counterpart.dtmont.com](https://counterpart.dtmont.com/) ([Help & Privacy](https://counterpart.dtmont.com/help))
+- **iPhone & iPad public beta (TestFlight):** [testflight.apple.com/join/S4tExVzp](https://testflight.apple.com/join/S4tExVzp)
+- **Mac, Android & Linux releases:** [github.com/DMontgomery40/scan-to-make/releases](https://github.com/DMontgomery40/scan-to-make/releases)
+
+<p align="center">
+  <img src="./images/counterpart/counterpart-strip.webp" class="cp-strip" alt="Counterpart on iPhone and Mac. Left: a scanned DAD desk sign rebuilt as a two-colour copy, ready to print, on iPhone. Centre: the Mac print sheet for a Bambu Lab P1S, showing the sliced plate from the top and from the bed side before it prints. Right: an iPhone Lock Screen Live Activity following a print at layer 106 of 212." />
+</p>
+
+<p align="center"><sub>Real captures, unretouched: a scanned sign rebuilt as a two-colour copy on iPhone · the Mac print sheet, drawn from the sliced file it sends · a print's Live Activity on the iPhone Lock Screen.</sub></p>
+
+## How Counterpart connects: one thin front end, two fast-moving MCPs
+
+Printer firmware, slicers, filament systems, and CAD tools change weekly. Mobile app stores do not take four-times-daily updates. So Counterpart is split across a strict boundary:
+
+- **The app and local companion (`scan-to-make`)** handle capture, project history, model previews, Live Activities, and pairing. They carry no printer protocol code, no slicer presets, no printer-model tables, and no matching on printer error strings. A TypeScript AST test (`mcp-contract.test.mjs`) and the repo's merge gate enforce that boundary mechanically.
+- **The printer MCP servers (`bambu-printer-mcp` and `mcp-3D-printer-server`, GPL-2.0)** own every printer backend, slicing safety check, filament matcher, design prompt, and headless CAD tool.
+
+The companion runs on your Mac or Linux computer, spawns `bambu-printer-mcp` (for Bambu Lab printers) or `mcp-3D-printer-server` (for OctoPrint, Klipper/Moonraker, PrusaLink/Prusa Connect, Duet, Repetier-Server, Creality, and Bambu) over local stdio, keeps one long-lived session per printer, and serves paired phones over pinned-certificate HTTPS. No phone talks directly to a printer or an MCP server.
+
+Both MCPs expose the same `counterpart/1` and `cad/1` contracts:
+
+- Printer and job contract: `counterpart_printer_info`, `counterpart_print_progress`, `counterpart_discover_printers`, `counterpart_setup_fields`, `counterpart_design_context`, `counterpart_propose_filaments`, `counterpart_make_3mf` (including `layout: "plate"` for arranging independent STL projects onto one editable 3MF plate), `counterpart_part_meshes`, `counterpart_print_record`, `counterpart_print_assess`, `counterpart_diagnostics`, and `counterpart_self_check` (plus `counterpart_print_route` on Bambu for LAN/Cloud route selection).
+- Headless CAD and guidance contract: `cad_status`, `cad_setup`, `cad_run`, `cad_examples`, `cad_check_fit`, `design_guidance`, and the `cad_design` and `fdm_*` prompts.
+
+### Load design guidance and printer context
+
+Call `counterpart_printer_info` with `configured_only: true`. Its `designPrompts` field supplies the names for `prompts/get`. Read `design` and `slicing` for a design pass. Read `cad` for a code design when available. Use `cad_status` to check whether the engine is ready.
+
+Call `counterpart_design_context` to give a design worker the selected printer's build volume, temperature ceilings, installed tools, nozzle diameters, flow ratings, dock assignments, and loaded filaments. Stale or conflicting live reports stay unknown rather than falling back to configured values, and the design context exposes no credentials, local paths, or job details and never authorizes physical printing. Clients such as Counterpart pass the user's separate spare-filament library beside this live inventory so a design can plan for an unloaded roll without treating it as loaded on the printer.
+
+Each item in `onDemand` has a `name` and a `when` condition. Pass those instructions to the worker with the tool named in `onDemandTool` (currently `design_guidance`). The topics are tool arguments. Some have no separate prompt. For a clip fitted over an existing part, the worker reads both the fit and flexure topics. The tool accepts one name per call. This works without a live printer.
+
+### Filaments on an unsliced 3MF plate
+
+For each part, the service resolves the wall, sparse infill and solid infill assignments separately. If all three use other colours, the base colour alone does not add a spool to the picker. For a single-volume Studio object, Studio reads its base colour from the object. A `set_part` colour edit updates that assignment as well as the part. Separate feature colours stay in place. In a CAD script, `part.filament` reports the base assignment. Calling `add_part` keeps that assignment on the original part even when the imported file contains an unused part colour.
+
+The pre-slice list is an estimate. Painting, supports and layer ranges can affect what prints. For a sliced plate the service uses the slicer's recorded filament IDs.
+
+### Check the loaded spools
+
+Use `trays` for choices. If `counterpart_propose_filaments` includes `unavailable`, show those rows separately with the supplied `reason`. A row always identifies the `slot`, `label` and `feed`. Its `name`, `colour`, `material` and `filamentId` appear when known. Check the reply again after changing a spool.
+
+A missing local filament profile prevents slicing with that spool. A compatible pre-sliced plate can use the same spool without a local profile. On a Bambu printer, the fresh AMS sensor report takes precedence over the colour and material left behind in an empty slot.
+
+On H3C the absolute slot numbers 28–36 correspond to AMS-3H docks 1–9. Studio can load a verified Standard nozzle from an occupied dock even while the inlet is empty. A 2.85 mm TPU tool feeds from an external holder. A 1.75 mm spool in that dock remains visible with the reason it cannot feed the tool.
+
+### Check an already sliced plate
+
+If the tool advertises `sliced_project`, send the original file and the selected zero-based plate index with `sliced: true`. For example, `"sliced_project": {"three_mf_path": "/jobs/box.3mf", "plate_index": 0}` selects the first plate. Include the same file and plate when checking the final choices. Together, `filaments` and `painted` must cover every filament that prints on the plate. The file determines the materials and which painted slots print.
+
+On H3C the server checks each filament against its nozzle size, flow and shared hotend group. The list of spools includes a dock if at least one part can use it. A particular part may still require a different dock. Read `problems` after each choice and use only a complete `mapping`.
+
+### Choose one spool for an unsliced model
+
+Call `counterpart_propose_filaments` with `{"filaments": [], "single": {"preferredMaterial": "PLA"}}`. The server checks the loaded spools and their slicing profiles. It prefers a matching material when available, then the current spool within that group, then the first usable spool. Use `material` for a required material. A spool can be loaded without being selected.
+
+The reply includes the available `trays`, a `single.proposedSlot`, the `selectedSlot`, a reason and a note. A printer with a fixed feed can report a material without a slot or colour. It offers no selectable trays. When no material is reported, a preference needs a matching profile. The response explains that the loaded spool is unverified. A required material must be verified. A reported material with no matching profile stops the job. Stop on `single.needsChoice` or any `problems`. Use the returned `selection`, `profile` and `colour` for the job.
+
+To pick a different tray, send its complete identity in `chosen`, for example `[{"index":1,"slot":2,"colour":"#77EDD7","material":"PETG","filamentId":"GFG01"}]`. Return that same identity before sending the job. A changed or missing spool leaves the mapping empty. A bare `single.slot` asks for a new choice, so it cannot recheck an old one. For models with their own filament assignments, keep using the multi-colour request without `single`.
+
+### Supported platforms
+
+| Platform | Implementation | Notes |
+|---|---|---|
+| **iPhone & iPad** | Native Swift / SwiftUI (`CounterpartKit`, iOS/iPadOS 27+, RealityKit, ActivityKit Live Activities, WidgetKit) | LiDAR walk-around Object Capture requires an iPhone Pro or iPad Pro with LiDAR. Non-LiDAR devices can describe, photograph, review, and print. |
+| **Mac** | Native Swift / SwiftUI menu-bar app + bundled Node companion (`SMAppService`) | Apple silicon, macOS 27+, Developer ID signed and notarized, Sparkle 2 updates. |
+| **Android** | Native Kotlin + Jetpack Compose (Android 8 / API 26+) | Walk-around photo capture; pairs with a Mac or Linux companion. |
+| **Linux** | Tauri 2 + React/TypeScript + Three.js (Ubuntu 26.04 x86_64 `.deb` and `.AppImage`) | Runs its own bundled companion and bundled Python runtime. |
+| **Windows** | Not supported yet | Neither the desktop app nor CAD process confinement is implemented on Windows. |
+
+## Privacy and network model: zero tracking, plain accounting
+
+Across Counterpart (Swift, Kotlin, Linux/Tauri, Node companion, relay, and `counterpart.dtmont.com`) and both MCP servers (including these VitePress docs, which use local search), there are **no analytics SDKs, no telemetry, no crash reporters, no ad networks, no tracking cookies, and no vendor cloud required to scan, design, slice, or print**.
+
+"No tracking" should not mean hiding what actually touches the network. Here is every outbound network connection in the codebase, its default state, and what leaves your machine:
+
+| Traffic | Default | What actually happens |
+|---|---|---|
+| **Local LAN (or your own Tailscale)** | On | Phone ↔ companion uses pinned-cert HTTPS; companion ↔ MCP uses local stdio; MCP ↔ printer uses LAN protocols (MQTT 8883, FTPS 990, TCP 6000, RTSP 322, HTTP). |
+| **Your private Apple iCloud (CloudKit)** | On on Apple devices signed into iCloud | Uses `iCloud.com.scantomake.counterpart`'s `privateCloudDatabase` for automatic Mac discovery and off-LAN summaries/events (swept after 7 days). Stored in your own iCloud account; the developers cannot read it. |
+| **Live Activity APNs relay** (`counterpart.dtmont.com/relay/v1/live-activity`) | On in signed Mac release builds; off in dev builds; toggleable in Mac Settings → Advanced | Exists only because Apple requires a team APNs key to sign Live Activity pushes. Sends `{token, kind, attributes, contentState, staleDate, priority, alert?}` (title up to 80 chars, printer name, progress, push token). The Cloudflare Worker stores no push tokens, payloads, or user data — only SHA-256 token hashes, keyed IP hashes, daily rate-limit counters, and 30-day dead-token deny entries; logs emit only `kind`, `outcome`, and APNs status/reason. |
+| **Mac update check (Sparkle 2)** | On automatically in signed release builds (download stays manual) | Checks `counterpart.dtmont.com/appcast.xml` for newer signed Mac builds; never downloads or installs without your action. |
+| **MCP auto-update (`npm`)** | On by default in companion; toggleable off in Settings | Queries npm after 2 minutes and then roughly every 6 hours (+ up to 30 min jitter) to update Counterpart-managed MCP copies while idle. Never modifies user git checkouts or global installs. |
+| **AI design provider** | Opt-in; **Off** supported | Prompts and renders go only to the provider you configure: Claude Code CLI (run isolated with `--strict-mcp-config`, auto-memory/CLAUDE.md/hooks disabled; design workers can use web lookup for published product dimensions), Codex CLI, Anthropic API, OpenAI API, an OpenAI-compatible local server (such as Ollama on `127.0.0.1`), or Off. |
+| **User-pasted model links & starter preview** | On user action / starter browse | Pasting a MakerWorld, Printables, or Thingiverse URL fetches that page/files. One starter card (`scan-platform`) loads a static preview PNG; the caliper starter uses a bundled local PNG. |
+| **Optional CAD runtime setup (`cad_setup`)** | Off until you run `cad_setup` with `install: true` | Nothing downloads when you install the MCP. Explicitly running setup uses `uv` to fetch managed Python 3.12 and pinned binary wheels (~350 MiB download, ~1.5 GiB installed). At runtime, `cad_run` executes offline inside an OS sandbox with networking denied. |
+| **Printer cloud routes** | Off by default | Only used if you explicitly configure Bambu Cloud (via the optional FULU BambuNetwork bridge) or Prusa Connect. |
+| **Diagnostics export** | Manual local ZIP only — **never uploads** | `Export Diagnostics…` / `Share Diagnostics…` writes a local ZIP through a fail-closed redactor shared by the companion and both MCPs. Configured, environment, and tool-argument secrets are stripped in raw, URL-encoded, JSON-escaped, and all three byte-offset base64 forms; PEM blocks, JWTs, bearer tokens, API keys, emails, and home paths are scrubbed; suspect lines are withheld completely (`[line withheld: may contain a secret]`). Printer serials and local IPs are kept for debugging, so inspect the ZIP before sharing it. From 1.1.111 / 1.2.86, the redactor also covers HTML named entities, double-encoded tokens, N-element tuples, hyphenated name fields, timestamp-prefixed multipart headers, and wrapped multi-line bearer tokens. |
+
+## Standalone headless code-CAD — and a shoutout to build123d
+
+Blender and Autodesk Fusion bridges still work in both MCPs, and for organic sculpting or existing Fusion workflows they remain great options. For dimensioned functional parts built by an agent, though, driving a desktop GUI CAD app hits structural walls: a window has to launch, dialogs block, edits lose parametric intent on raw meshes, and a single bad pass can burn 15 minutes and produce no file.
+
+In October 2026 we chose **[build123d](https://github.com/gumyr/build123d)** as the foundation for a standalone, headless, zero-GUI code-CAD engine shipped directly inside both MCPs. Credit where it is due: **build123d** (0.13.0, Apache-2.0) and the **OCP / OpenCascade** B-rep kernel (`cadquery-ocp-novtk` 8.0.1.1.0, LGPL-2.1 with OCCT exception) do the real geometric heavy lifting here, alongside **[trimesh](https://github.com/mikedh/trimesh)** (5.2.0, MIT), **[Manifold / manifold3d](https://github.com/elalish/manifold)** (3.5.4, Apache-2.0), **[Shapely](https://github.com/shapely/shapely)** (2.1.2, BSD-3-Clause / GEOS LGPL-2.1), NumPy, SciPy, scikit-image, Pillow, Rtree, and **[uv](https://github.com/astral-sh/uv)** for reproducible managed Python 3.12 environments. Neither `bpy`, `Open3D`, nor `pymeshlab` is required.
+
+Why build123d fits an agent-driven 3D printing loop so well:
+
+- **True B-rep parametric output without a GUI.** Every `cad_run` exports both an STL for slicing and an exact OpenCascade **STEP** file, plus the readable Python source and a JSON file of named `P = {...}` parameters. Editing a cavity height or wall thickness means re-running `cad_run` with `script_path` and only the changed key in `parameters` — the engine substitutes `P` at the AST level *before* derived expressions execute.
+- **Multi-colour, multi-plate 3MF projects (`project_3mf()`).** Scripts can assemble multi-part, multi-filament objects or edit a designer's existing `.3mf` (`add_part`, `replace_part`, `set_part`) while copying every untouched file — print settings, painting, plates, previews, and `Metadata/project_settings.config` — byte for byte. See [Multi-colour 3MF projects](./CAD.md#multi-colour-3mf-projects).
+- **Scan measurement and mesh touch-up in the same sandbox.** The same confined runtime hosts `load_scan()` (strict unit conversion and declared up-axis rotation with no guessed rescaling), `measure_scan()` (turntable removal, 10-height cross-section profile, and 10 mm-tick silhouette renders), and `scan_touchup()` (L\*a\*b\* colour-region clustering, per-UV-island screened Poisson normal-map integration, opt-in stitch-scale `texture_relief()`, and `flatten` / `bead` / `cord` / `seat` primitives — about 21 s end-to-end on a 5,426 → 173,568 triangle crochet capture). See [Captured scan touch-up](./CAD.md#captured-scan-touch-up).
+- **Fail-closed OS confinement and separate trusted inspection.** User/agent scripts never run unconfined and never get to self-certify their own geometry:
+  - **macOS:** Seatbelt (`sandbox-exec`) blocks network, Apple events, Mach lookup, process inspection, signals, hard links, fork, all home/personal reads, and writes outside the job folder. External/USB/`noowners` volumes are refused up front (a fresh internal APFS install completes full setup in ~57 s, including ~28 s first import and ~15 s confined smoke test).
+  - **Linux:** `bubblewrap` (`bwrap --unshare-all --cap-drop ALL --remount-ro / --remount-ro /tmp`) isolates user, mount, PID, and network namespaces. If `bwrap` or user namespaces are unavailable, setup and runs fail closed rather than retrying unconfined.
+  - **Two-process verification:** `build()` runs inside the sandbox and writes geometry; a separate trusted inspection process checks watertightness, manifoldness, STEP solidity, body clearances, and `PURPOSE` physics, writes the confinement-protected `cad-result.json` receipt, and renders six orthographic views, a 28° perspective smooth-shaded 3/4 view, a 2668×1602 contact sheet, and the user-eye `use.png` view. Model `stdout` is returned as diagnostic text, never as a validation receipt. See [Readiness and isolation](./CAD.md#readiness-and-isolation) and [Library licences](./CAD.md#library-licences).
+
+## Prompts and cookbook engineering
+
+Good CAD tooling still produces bad parts if an agent writes a 300-line blind script and never looks at what it built. Both MCPs ship a structured prompt and cookbook system alongside the engine:
+
+- **FDM Prompt Pack (`fdm_design`, `fdm_slicing`, `fdm_fit`, `fdm_flexures`, `fdm_multicolor`, `fdm_assembly`, `fdm_after_slice`, `guidance://fdm/*`, and the `design_guidance` tool):** Written to replace superstition with actual printer/material/nozzle tradeoffs. Instead of blanket rules like "never exceed 45° overhang", prompts ask for the loaded printer, nozzle, and filament; separate true dimension, measurement uncertainty, printer error, and functional clearance (`fdm_fit`); give material- and layer-plane-aware strain bands for compliant mechanisms (`fdm_flexures`); and cap post-slice churn (`fdm_after_slice`: cosmetic slicer warnings get one targeted fix and one re-slice, then stop).
+- **Product-first 19-example cookbook (`cad_examples` + `cad_design`):** The `cad_design` prompt stays compact (~2.5 KB) by listing each of the 19 cookbook patterns (`cable_clip`, `wall_hook`, `drawer_divider`, `organizer_tray`, `plant_pot`, `knurled_knob`, `phone_stand`, `swept_hook`, `loft_handle`, `shelf_bracket`, `broom_grip`, `desk_edge_cable_holder`, `threaded_jar`, `desk_clamp_hook`, `bag_clip`, `hinged_box`, `bistable_clicker`, `chainmail`, `trigger_capo`) in one `use_for` line and fetching full scripts on demand. Before picking a mechanism, the worker names 2–3 real bought products it follows and checks the closest example by purpose. Every example cites published product dimensions and builds `valid` in `cad_run`.
+- **Build early, look every pass:** Workers produce a rough complete shape in the first few turns, then add one body, mechanism, or detail per `cad_run` and inspect `renders.perspective` before making the next edit.
+- **Check runs vs final runs and honest drafts:** Any diagnostic, scan-measure, or `cad_check_fit` reference run passes `role: "check"`, which skips `PURPOSE`, can never be marked `final: true`, and is never shown as the user's model. A design run is recorded `final: true` in `cad-result.json` **only when `ready` is true** (both geometry checks and `PURPOSE` pass); otherwise the engine records `final: false`, `final_requested: true`, `final_refused` with concrete fix steps, and plain-English `draft_reasons` so clients can keep a clearly labelled draft without pretending it passed.
+
+## Physics and geometry verification: why it exists and what it computes
+
+### The failure that forced it
+
+On November 11, 2026, an experimental design pass generated a 2016 Subaru Forester phone holder. It passed its own designer-written gate (`arm strain`) and came back geometrically watertight — yet sat square to the dashboard instead of facing the driver and hung off a 30 mm strip of tape with no load check, no held phone, and a fixed-face adhesive assumption. A three-model review panel scored it 2/10.
+
+In the same week, a print-in-place audit caught chainmail links fused together at 48 interfaces, a ratchet pawl grazing its wheel while a severed frame hid behind an unchanged total solid count, and discs starting 1.6 mm in mid-air — all previously returning `valid: true`.
+
+That led to two independent layers of verification inside the trusted inspection process (`src/cad/geometry.py` and `src/cad/purpose.py`), neither of which trusts the model script's own claims.
+
+### 1. Multi-body geometry and clearance checks (`geometry.py` & `cad_check_fit`)
+
+- **Mesh and B-rep validity:** Checks `trimesh` watertightness, consistent winding, positive volume, `manifold3d` `NoError`, OCCT `step_valid`, `step_solids` (catching shell-only STEPs), and STL/STEP bounding-box agreement (within 0.2 mm).
+- **Per-pair solid clearance:** Screens all pairs on tessellations with a chord-sag-widened `manifold3d.min_gap`, then measures exact OpenCascade B-rep `distance_to_with_closest_points` (up to 32 exact calls, falling back to face-to-face distance when a screw sits inside a threaded hole with zero shared volume). By default, movable print-in-place solids must clear by at least **0.3 mm** (overridable via `P["print_in_place_clearance_mm"]`; setting `P["print_in_place"] = False` checks touching/overlap only).
+- **Build-plate contact and labelled-body integrity:** Verifies solids sit on `Z = 0` (±0.05 mm) or have support material directly beneath their first 0.2 mm footprint reaching the plate, and checks that each labelled `Compound` child remains a single solid (catching severed frames).
+- **Exact scan/part fit (`cad_check_fit`):** Computes `manifold3d` float32 Boolean interference volume and float64 exact triangle-to-triangle minimum surface distance (vertex/face plus all nine edge/edge pairs, Rtree AABB pruned, capped at 250,000 triangles / 10 million candidate pairs) under an explicit rigid transform — never rescaling the reference mesh (`reference_rescaled: false`).
+
+### 2. The `PURPOSE` and `use()` physics verifier (`purpose.py`)
+
+A solid design declares `PURPOSE = {...}` as static data (parsed with `ast.literal_eval`, never executed, never overridable via `parameters`) and defines a `use()` function returning the part in its used orientation (`Z` up, gravity `-Z`) together with labelled `held:<name>` and `world:<name>` bodies. Product-class rules are also inferred automatically from the text in `for`, `modelled_on`, and body names: any holder/mount/stand/cradle/bracket must declare what it holds and what it mounts to; anything in a vehicle gets a **1.5 g** jolt floor; any held phone, tablet, or screen must face the user's eye (`user`) within **25°**.
+
+From `<name>.use.step` alone, the trusted inspector checks:
+
+- **Shape identity (`use()` vs `build()`):** Confirms the part placed in `use()` is actually the same geometry `build()` prints. From **1.1.111 / 1.2.86**, per-solid rigid alignment with exact bipartite matching verifies each solid individually — allowing multi-solid designs (such as a pair of wall brackets) to move into their installed spacing while rejecting mirrored chiral parts (`det = -1`) and duplicate-pair swaps.
+- **Held-object sanity (`held:<name>`):** Must touch the part within **0.5 mm**; must not bury or penetrate the part (overlap > 1.0 mm³ with depth > 0.5 mm, or > 50% buried — including exact max local penetration depth across up to 20,000 sampled surface/edge points on the intersection solid from **1.1.111 / 1.2.86** so a narrow post sunk deep cannot hide inside a wide shallow contact patch); and its declared mass must yield an implied density between **0.03 and 8.0 g/cm³** (broad enough for a paper-towel roll at ~0.094 g/cm³, tight enough to block fake oversized boxes).
+- **Real mounting surface (`world:<name>`):** Contact triangles within **0.2 mm** facing the world surface are recursively split down to **1.0 mm** (up to 200,000 pieces) when they straddle an edge, so overhanging bases measure exact overlap area. For `tape` and `rests`, `world:` must be a real slab at least **3×** the contact patch's convex-hull area in the contact plane and at least **3.0 mm** deep behind it. Non-planar taped patches (`flat < 0.9`) fail closed; `by: "other"` carrying a held body blocks ready.
+- **Load cases and floors:** Gravity (9.81 m/s²) on the part at full material density (PLA 1.24, PETG 1.27, ABS 1.04, ASA 1.07, TPU 1.21, PC 1.20, PA/nylon 1.14 g/cm³) plus all held masses; 6-axis jolts (`±X, ±Y, ±Z`, vehicle floor **≥ 1.5 g**); and a hand press on each held object's exposed broad face (**floor ≥ 1.5 N**).
+- **3M VHB tape stress solver:** Computes the exact contact centroid and planar second moments (`Ixx`, `Iyy`, `Ixy`) from the contact triangles, solves coupled bending + direct tension (`N/A + a·x + b·y`) for peak edge tension and direct + torsional shear (`|F_shear|/A + |M_z|·r_max/(Ixx + Iyy)`), and compares against published 3M VHB limits: **30 kPa** sustained indoor (22 °C), **15 kPa** sustained in a vehicle (93 °C, from 3M's 10,000-minute static shear ratings), and **85 kPa** short-term (3M structural glazing 12 psi). In mixed mounts, tape is still checked carrying the full load.
+- **Resting stability solver (`rests`):** Checks lift (`press_in ≤ 0`), tipping (center of pressure inside the Shapely convex hull of the contact patch, reporting `tip_margin_mm`), and sliding against a **0.4** friction coefficient.
+- **Explicit honesty about what is *not* checked:** Screws, clamps, and hooks report their reaction forces and moments in `purpose.loads` and list interface strength under `not_checked`. The verifier also does not compute the printed plastic's own structural fracture strength, full articulated sweep ranges (a swivel is evaluated in the pose `use()` returns), or alternative designs. See [Purpose and the design as used](./CAD.md#purpose-and-the-design-as-used).
+
+## Real-world prints vs software verification
+
+We keep a strict line between parts that actually ran on hardware and checks that are verified only in software and tests.
+
+### Documented physical prints and hardware lessons (Bambu Lab P1S, X1C & H3C)
+
+Every real failure below directly changed the MCPs or Counterpart:
+
+- **Bambu Lab H3C multi-toolhead & dock-5 prints (firmware `01.01.03.00`, December 2026):** Counterpart on Mac sliced and printed a two-colour 12-layer PLA tag across two 0.4 mm Standard docks (docks 1 and 3, `FINISH` with zero errors) and a single-spool translucent teal PETG Forester phone mount on dock 5 after re-reading the unverified hotend — directly catching duplicate nozzle-diameter handoff fields, unverified-nozzle dock reporting, and macOS build123d disk-renumber (`st_dev`) recovery.
+- **Monitor-arm mic mount (`7f157a66`):** RØDE VideoMic GO II onto a 36 mm round monitor arm from a photo with a ruler; three design passes; printed on a Bambu Lab P1S and confirmed working.
+- **Two-colour guitar pick (`a2bfa85a`):** Black pick with yellow inlaid text printed from iPhone to P1S using per-part AMS colour mapping; confirmed on device.
+- **AirPods Max desk hanger (`5158831c`):** Early upright prints failed at layers 0 and 17 due to a floating cantilever; re-orienting onto its side printed cleanly and worked. A later under-desk-screw reprint hit a clogged/broken P1S nozzle around 30 mm height and printed air through layer 400/400 — directly motivating per-job flight records (`counterpart_print_record`) and camera-based early-layer checks (`counterpart_print_assess`).
+- **Folding vernier caliper card with logo (`1f1c5515`):** **Failed on the printer** when an earlier workflow rebuilt from a merged STL, losing the designer's print settings and painted vernier ticks and dropping infill from 100% to 25% so the card wouldn't fold. That real failure led directly to the 3MF print-settings preservation gate and `project_3mf()`'s byte-identical archive editing.
+- **Kass 3D scan platform (Screws plate):** Printed on P1S (201 layers, documented with chamber camera frames on `counterpart.dtmont.com`).
+- **Published bag clip:** Printed through the app on P1S; physically worked poorly ("not a very usable clip"), feeding ergonomics and operating-force guidance back into `fdm_flexures`.
+- **2016 Forester phone mount (`53a48b5e`):** A ~4 h 21 min PETG print of the redesigned mount started on P1S before the printer's nozzle broke/clogged; no physical fit confirmation is recorded.
+- **Coupon plates & LiDAR scans:** Three single-printer PLA/PETG flexure/friction coupon plates (including a 13-coupon plate) ran on P1S; physical iPhone LiDAR scans (including a Leatherman Wave+ and a 68-photo desk sign) drove turntable stripping, `measure_scan()`, and green-screen keying.
+- **Printer control verification:** Direct LAN printing, pause/resume/stop via FULU, and X1C firmware 01.12 `bambu_native` printing were verified on real hardware.
+
+### Verified in software and automated tests — **not** physically printed or bench-tested
+
+- **H3C mixed nozzle diameters and mixed flow slicing:** Verified offline with real Bambu Studio `2.9.2.65` output (all nine docks in one job, 0.2/0.4/0.6/0.8 mm mixed-diameter plates, equal-diameter Standard vs High Flow, and single-spool non-default nozzle sizes) against simulated printer racks; not yet physically printed on mixed-diameter or High Flow hardware.
+- **All 19 `cad_examples` cookbook scripts:** Built and validated headlessly through `cad_run` on Linux (`tests/cad-examples.test.mjs`), not physically printed.
+- **`purpose.py` physics and VHB tape fixtures:** Verified mathematically and geometrically across `tests/cad-purpose.test.mjs` (28 tests plus `.github/workflows/cad-purpose.yml` CI from 1.1.111 / 1.2.86) and `tests/cad-bodies.test.mjs` (11 tests). No physical drop, vibration, or peel bench test of VHB adhesive loads is documented.
+- **Prototype code-CAD bottle holder and articulated unicorn:** Reported in [docs/CAD.md](./CAD.md) as software-verified prototypes only (with documented pose/scan-collision caveats), not physically printed.
+- **`project_3mf()` multi-plate edit tests:** Verified by archive inspection and `list_3mf_plates` on Linux, not opened in Bambu Studio's GUI, sliced, or printed.
+- **Android, Linux, and non-Bambu printer backends (`mcp-3D-printer-server`):** Covered by unit, emulator, virtual-printer, and community reports rather than maintainer physical-print sign-off.
+
+## Where to go next
+
+- [Optional code-CAD engine reference](./CAD.md) — setup, `CAD_ENABLED=0`, confinement details, `cad_run` contract, `project_3mf()`, `cad_check_fit`, `scan_touchup()`, and licences.
+- [Installation and configuration](./SETUP.md) — connect this MCP server directly to Claude, Codex, or another MCP client.
+- [FULU setup](./FULU.md) and [Slicing guide](./SLICING.md) — open-source slicing with FULU OrcaSlicer-bambulab and direct LAN printing.
+- [Counterpart](https://counterpart.dtmont.com/) — try the open-source iPhone, iPad, Mac, Android, or Linux app on top of this server.

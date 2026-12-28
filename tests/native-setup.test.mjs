@@ -1,3 +1,4 @@
+import {trackedMkdtempSync} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -21,7 +22,7 @@ const HELPER_SOURCE = fs.readFileSync(path.join(ROOT, "native/bambu-native-print
 const canCompile = process.platform === "linux" && spawnSync(process.env.CXX || "c++", ["--version"]).status === 0;
 
 function tempDir(t, prefix) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -173,7 +174,7 @@ test("PrintParams layout ignores comments and defaults but detects layout change
   ];
   for (const variant of variants) assert.notDeepEqual(printParamsLayout(variant), printParamsLayout(header));
   assert.throws(() => printParamsLayout("struct Other {};"), /PrintParams not found/);
-  assert.equal(agentVersion('#define BAMBU_NETWORK_AGENT_VERSION         "02.08.02.54"'), "02.08.02.54");
+  assert.equal(agentVersion('#define BAMBU_NETWORK_AGENT_VERSION         "02.09.01.54"'), "02.09.01.54");
 });
 
 function updateFetcher({ tag, offered, header }) {
@@ -245,8 +246,8 @@ int main() { std::cout << defaultPluginPath() << "\\n" << defaultConfigDir() << 
   const xdg = path.join(directory, "xdg");
   assert.deepEqual(run({ HOME: home, XDG_CONFIG_HOME: xdg }), expected(nativeHomeDir({ HOME: home, XDG_CONFIG_HOME: xdg })));
   assert.deepEqual(run({ HOME: home, BAMBU_NATIVE_HOME: "", XDG_CONFIG_HOME: "" }), expected(nativeHomeDir({ HOME: home })));
-  // Without HOME, the helper uses the same passwd home as Node's os.homedir().
-  assert.deepEqual(run({}), expected(nativeHomeDir({ HOME: os.homedir() })));
+  // The child has no HOME. Only the passwd entry applies, even when the parent uses an isolated HOME.
+  assert.deepEqual(run({}), expected(nativeHomeDir({ HOME: os.userInfo().homedir })));
   assert.deepEqual(run({ HOME: home, BAMBU_NATIVE_CONFIG_DIR: "/explicit/config", BAMBU_NATIVE_CERT_DIR: "/explicit/cert" }).slice(1), ["/explicit/config", "/explicit/cert"]);
 });
 

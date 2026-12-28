@@ -1,4 +1,14 @@
-export const PROCESS_OVERRIDE_KEYS = ["layer_height", "wall_loops", "sparse_infill_density"];
+/**
+ * slice_stl's layer_height, wall_loops, sparse_infill_density and support arguments
+ * (PRD §8.4). They are written over the process preset the slicer already
+ * resolved, using Bambu Studio/Orca keys and their string forms ("0.2", "2",
+ * "15%"), so the machine preset and every other process value stay as resolved.
+ */
+export const PROCESS_OVERRIDE_KEYS = ["layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "support_threshold_angle"];
+/** Minimums from a strength choice: the resolved process keeps its own value when it is already higher. */
+export const PROCESS_FLOOR_KEYS = ["wall_loops_floor", "sparse_infill_density_floor"];
+/** Bambu Studio's and OrcaSlicer's support_type values. */
+export const SUPPORT_TYPES = ["normal(auto)", "tree(auto)", "normal(manual)", "tree(manual)"];
 /** Validate the tool arguments; undefined when none are given. */
 export function parseProcessOverrides(args, nozzleDiameter) {
     const overrides = {};
@@ -25,9 +35,53 @@ export function parseProcessOverrides(args, nozzleDiameter) {
             throw new Error('sparse_infill_density must be a percentage from 0% to 100%, such as "15%".');
         overrides.sparse_infill_density = `${Number(match[1])}%`;
     }
+    // Written by withPrintQuality for strong/max, never by a caller.
+    if (typeof args?.wall_loops_floor === "number")
+        overrides.wall_loops_floor = String(args.wall_loops_floor);
+    if (typeof args?.sparse_infill_density_floor === "string")
+        overrides.sparse_infill_density_floor = args.sparse_infill_density_floor;
+    const enableSupport = args?.enable_support;
+    if (enableSupport !== undefined) {
+        if (typeof enableSupport !== "boolean")
+            throw new Error("enable_support must be true or false.");
+        overrides.enable_support = enableSupport ? "1" : "0";
+    }
+    const supportType = args?.support_type;
+    if (supportType !== undefined) {
+        if (typeof supportType !== "string" || !SUPPORT_TYPES.includes(supportType)) {
+            throw new Error(`support_type must be one of ${SUPPORT_TYPES.join(", ")}.`);
+        }
+        overrides.support_type = supportType;
+    }
+    const threshold = args?.support_threshold_angle;
+    if (threshold !== undefined) {
+        // Studio's threshold angle runs 0-90 degrees; 0 lets the slicer pick by its own rule.
+        if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 0 || threshold > 90) {
+            throw new Error("support_threshold_angle must be an integer number of degrees from 0 to 90.");
+        }
+        overrides.support_threshold_angle = String(threshold);
+    }
     return Object.keys(overrides).length ? overrides : undefined;
 }
 /** The process profile with the overrides written over its values. */
-export function applyProcessOverrides(profile, overrides) {
-    return { ...profile, ...overrides };
+export function applyProcessOverrides(profile, overrides, slicer) {
+    const { wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = overrides;
+    const out = { ...profile };
+    const number = (value) => {
+        const parsed = Number.parseFloat(String(Array.isArray(value) ? value[0] : value ?? ""));
+        return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    if (wallFloor !== undefined && (number(out.wall_loops) ?? -1) < Number(wallFloor))
+        out.wall_loops = wallFloor;
+    if (densityFloor !== undefined && (number(out.sparse_infill_density) ?? -1) < Number.parseFloat(densityFloor))
+        out.sparse_infill_density = densityFloor;
+    // At 100% the slicer only accepts sparse patterns it can also use on a top surface.
+    // Studio offers Rectilinear here in its UI. Its preset spells that "zig-zag", distinct from "zigzag".
+    if (exact.sparse_infill_density === "100%") {
+        const rectilinear = slicer === "bambustudio" ? "zig-zag" : "rectilinear";
+        const solid = [rectilinear, "concentric", "alignedrectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"];
+        if (!solid.includes(String(out.sparse_infill_pattern)))
+            out.sparse_infill_pattern = rectilinear;
+    }
+    return { ...out, ...exact };
 }

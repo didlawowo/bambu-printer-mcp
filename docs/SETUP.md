@@ -34,6 +34,15 @@ npm install -g bambu-printer-mcp
 
 After installation, the `bambu-printer-mcp` command is available in your PATH.
 
+### Installing with Bun or pnpm
+
+`bambu-printer-mcp` applies a `postinstall` patch to `bambu-node` for string MQTT sequence IDs and newer Bambu model detection. Package managers that block dependency lifecycle scripts by default (such as Bun or pnpm 10+) skip that script unless the package is explicitly trusted:
+
+- **Bun:** run `bun pm trust bambu-printer-mcp` (or add `"bambu-printer-mcp"` to `trustedDependencies` in `package.json`).
+- **pnpm 10+:** run `pnpm approve-builds` and allow `bambu-printer-mcp`.
+
+Even when `postinstall` is skipped, the server normalizes numeric MQTT `sequence_id` values to strings at runtime and guards known unpatched `bambu-node` internal status errors, while emitting a one-time diagnostic warning on `stderr`.
+
 ### Install from source
 
 ```bash
@@ -61,7 +70,7 @@ BAMBU_TOKEN=your_access_token     # LAN access token from printer touchscreen
 # BAMBU_PRINTER_HOST / BAMBU_PRINTER_SERIAL / BAMBU_PRINTER_ACCESS_TOKEN
 
 # --- Printer model (CRITICAL for safe operation) ---
-BAMBU_MODEL=p1s                   # Your printer model: p1s, p1p, p2s, x1c, x1e, a1, a1mini, h2d, h2dpro, h2s, h2c, x2d
+BAMBU_MODEL=p1s                   # Your printer model: p1s, p1p, p2s, x1c, x1e, a1, a1mini, h2d, h2dpro, h2s, h2c, h3c, x2d
 # Alias also accepted: BAMBU_PRINTER_MODEL
 BED_TYPE=textured_plate           # Bed plate type: textured_plate, cool_plate, engineering_plate, hot_plate, supertack_plate
 NOZZLE_DIAMETER=0.4               # Nozzle diameter in mm (default: 0.4)
@@ -94,9 +103,10 @@ BLENDER_MCP_TIMEOUT_MS=120000
 # Start the matching MCP addon inside Blender.
 # Legacy custom executable bridge (optional): BLENDER_MCP_BRIDGE_COMMAND=
 
-# --- Optional Autodesk Fusion through faust-machines/fusion360-mcp-server ---
+# --- Optional Autodesk Fusion through DMontgomery40/fusion360-mcp-server (faust-machines/fusion360-mcp-server with document binding) ---
+# fusion_mcp_setup with {"install": true} installs the add-in and adds these lines on macOS.
 FUSION_MCP_COMMAND=uvx
-FUSION_MCP_ARGS='["--from","git+https://github.com/faust-machines/fusion360-mcp-server@19b9f1e95192","fusion360-mcp-server","--mode","socket"]'
+FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]'
 FUSION_MCP_TIMEOUT_MS=180000
 FUSION_MCP_HOST=localhost
 # The default here; Blender's MCP add-on holds the add-in's own default, 9876.
@@ -111,21 +121,24 @@ FUSION_MCP_PORT=9877
 | `PRINTER_HOST` | `localhost` | Direct LAN | IP address of the Bambu printer. Alias: `BAMBU_PRINTER_HOST` |
 | `BAMBU_SERIAL` | | Direct LAN | Printer serial number. Alias: `BAMBU_PRINTER_SERIAL` |
 | `BAMBU_TOKEN` | | Direct LAN | LAN access token. Alias: `BAMBU_PRINTER_ACCESS_TOKEN` |
-| `BAMBU_MODEL` | | **Slicing and printing** | Printer model: `p1s`, `p1p`, `p2s`, `x1c`, `x1e`, `a1`, `a1mini`, `h2d`, `h2dpro`, `h2s`, `h2c`, `x2d`. **Required** for model-specific routing and preset selection; it does not itself validate a pre-sliced file or prove a successful physical print. X2D supports status and slicing; `print_3mf` can use the optional checked native eMMC helper on macOS or x86-64 Linux ([Linux setup](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/README.md#x2d-native-transport-linux)). Windows native printing and legacy X2D FTPS/remote-file starts remain unsupported. Alias: `BAMBU_PRINTER_MODEL`. If omitted and the MCP client supports elicitation, the server will ask you interactively. Use `h2dpro` for H2D Pro, `h2c` for H2C and `x2d` for X2D; do not use `h2d` as a fallback. |
+| `BAMBU_MODEL` | | **Slicing and printing** | Printer model: `p1s`, `p1p`, `p2s`, `x1c`, `x1e`, `a1`, `a1mini`, `h2d`, `h2dpro`, `h2s`, `h2c`, `h3c`, `x2d`. **Required** for model-specific routing and preset selection; it does not itself validate a pre-sliced file or prove a successful physical print. The macOS npm release includes the native helper for X2D and for H3C printing without a USB drive. Install the networking plug-in in Bambu Studio. X2D also supports x86-64 Linux ([Linux setup](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/README.md#x2d-native-transport-linux)). Windows native printing and legacy X2D FTPS/remote-file starts remain unsupported. Alias: `BAMBU_PRINTER_MODEL`. If omitted and the MCP client supports elicitation, the server will ask you interactively. Use `h2dpro` for H2D Pro, `h2c` for H2C, `h3c` for [H3C with AMS-3H](./SLICING.md#h3c-with-ams-3h) and `x2d` for X2D; do not use `h2d` as a fallback. |
+| `BAMBU_DEFAULT_CONNECTION_MODE` | model route (`bambu_native` for X2D, else `lan_mqtt_ftps`) | No | The printer's connection: `lan_mqtt_ftps`, `bambu_network` (FULU), `bambu_native` or `bambu_connect`. `print_3mf`, `cancel_print`, `pause_print` and `resume_print` all use it, so a job is always controlled over the connection that started it. Native controls are X2D-only: an X1C job started with the opt-in `bambu_native` route is controlled over direct MQTT. A tool's `connection_mode` argument overrides it. |
+| `BAMBU_DEFAULT_CONNECTION_TYPE` | `cloud` | No | With `bambu_network`: `lan` (authenticated local bridge) or `cloud`. Stop, Pause and Resume over FULU need `lan`. A tool's `connection_type` argument overrides it. |
 | `BED_TYPE` | `textured_plate` | No | Bed plate type: `textured_plate`, `cool_plate`, `engineering_plate`, `hot_plate`, `supertack_plate` |
 | `NOZZLE_DIAMETER` | `0.4` | No | Nozzle diameter in mm. Used to select the correct model/nozzle machine preset. |
 | `BAMBU_NOZZLE_TYPE` | model preset's stock nozzle | No | Installed nozzle for slicing: `stainless_steel`, `hardened_steel`, `tungsten_carbide`, or `brass`. Set it if you replaced the stock nozzle; printing requires the job's nozzle type to match the printer's report. |
 | `BAMBU_NOZZLE_VOLUME_TYPE` | `standard` | No | Installed nozzle flow type for slicing: `standard` or `high_flow`. Set `high_flow` if a High Flow nozzle is installed; printing requires the job's flow type to match the printer's report. |
 | `BAMBU_STUDIO_CONFIG` | Studio's own `BambuStudio.conf` | No | Where to read Bambu Studio's saved Send dialog choices (bed leveling, flow and nozzle offset calibration) for the printer type. Defaults to `~/Library/Application Support/BambuStudio/BambuStudio.conf` on macOS, `$XDG_CONFIG_HOME` or `~/.config/BambuStudio/BambuStudio.conf` on Linux, and `%APPDATA%\BambuStudio\BambuStudio.conf` on Windows. Empty uses none, so Studio's defaults apply. Only that printer type's section is read. The `hms` folder next to it supplies HMS text the bundled tables lack. |
-| `BAMBU_REQUIRE_CONFIRMATION` | prompts on | No | Print starts and positive heating ask a person to confirm through MCP elicitation. `0` skips those ordinary prompts for a deliberately headless setup that approves jobs another way. Clearing hardware errors always needs a person; stop and heater-off never ask. |
 | `BAMBU_CONFIRMATION_TIMEOUT_MS` | `600000` | No | How long a confirmation prompt waits for an answer (1000 to 3600000 ms). Nothing is sent to the printer when it expires. |
 | `BAMBU_DISPATCH_CHECK_MS` | `15000` | No | How long to watch the printer's reports after an MQTT print command to confirm it started or was refused (0 to 60000; 0 skips the check). |
 | `SLICER_TYPE` | `bambustudio` | No | `bambustudio`, `orcaslicer-bambulab` (FULU), `orcaslicer`, `prusaslicer`, `cura`, or `slic3r` |
 | `SLICER_PATH` | Platform default for the selected slicer | No | Full path to the slicer executable. `BAMBU_STUDIO_PATH` supplies the BambuStudio default only |
 | `SLICER_PROFILE` | | No | Process profile/config file; `BAMBU_SLICER_PROFILE` takes precedence. Does not replace the required machine preset for BambuStudio, Orca, or FULU |
+| `SLICER_STALL_SECONDS` | `20` | No | On macOS, a Bambu Studio, OrcaSlicer or FULU slice that uses no CPU and writes nothing this long is stopped as waiting on a dialog (`slicer-waiting-on-dialog`); `0` turns it off |
 | `BAMBU_DEV_ID` | | Bridge printing | Fallback device ID when no serial is resolved; an explicit `dev_id` tool argument takes priority over both. See [FULU setup](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#configure-the-bridge) |
-| `BAMBU_NATIVE_HOME` | `~/.config/bambu-printer-mcp/bambu-native` | No | Linux X2D native helper, pinned plug-in and certificates installed by `bambu-printer-mcp-native-setup`; honors `XDG_CONFIG_HOME`. `BAMBU_NATIVE_HELPER` selects an alternate helper executable; `BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1` accepts a plug-in other than the pinned build. `BAMBU_EMERGENCY_MQTT_TIMEOUT_MS` (default 15000, 1–60000 ms) bounds each MQTT send of a Linux X2D stop or heater-off. X2D prints go to a ready SD card or USB stick, otherwise internal storage; `BAMBU_NATIVE_TRY_EMMC_PRINT=1` or `0` forces internal or external storage |
+| `BAMBU_NATIVE_HOME` | `~/.config/bambu-printer-mcp/bambu-native` | No | The npm package and released `.mcpb` extension include the Mac helper. On Linux this directory holds the X2D native helper, pinned plug-in and certificates installed by `bambu-printer-mcp-native-setup`; honors `XDG_CONFIG_HOME`. `BAMBU_NATIVE_HELPER` selects an alternate helper executable; `BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1` accepts a plug-in other than the pinned build. `BAMBU_EMERGENCY_MQTT_TIMEOUT_MS` (default 15000, 1–60000 ms) bounds each MQTT send of a Linux X2D stop or heater-off. X2D prints go to a ready SD card or USB stick, otherwise internal storage; `BAMBU_NATIVE_TRY_EMMC_PRINT=1` or `0` forces internal or external storage. Opt-in native X1C printing additionally requires fresh advertised internal-printing support before using eMMC; otherwise it needs a ready card, including at final dispatch |
 | `BAMBU_NETWORK_BRIDGE_COMMAND` | | Bridge tools | Trusted shell command launching FULU's binary-protocol host or platform wrapper, not the slicer GUI |
+| `BAMBU_NETWORK_BRIDGE_IMAGE` | | Bridge tools | Instead of a command: a Docker image holding FULU's x86-64 Linux host, which the server runs with its own agent config folder mounted (print snapshots are written there). With `BAMBU_NETWORK_BRIDGE_DOCKER`, `BAMBU_NETWORK_BRIDGE_DOCKER_HOST` and the optional Colima profile settings. See [FULU in Docker](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#run-the-host-in-docker) |
 | `BAMBU_NETWORK_CONFIG_DIR` | `~/.config/bambu-printer-mcp/bambu-network` | No | Persistent bridge configuration/log directory |
 | `BAMBU_NETWORK_COUNTRY_CODE` | `US` | No | Bridge country/region setting |
 | `BAMBU_NETWORK_CERT_DIR` | `cert` inside `BAMBU_NETWORK_CONFIG_DIR` | No | Certificate folder passed to the networking plug-in. By default the server writes Bambu's public `printer.cer` and `slicer_base64.cer` there (pinned by SHA-256); LAN bridge printing needs `printer.cer`. See [FULU setup](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#configure-the-bridge) |
@@ -134,7 +147,7 @@ FUSION_MCP_PORT=9877
 | `FFMPEG_PATH` | `ffmpeg` | No | Trusted executable for RTSP camera snapshots |
 | `MCP_ALLOW_EXECUTABLE_ARG` | disabled | No | Enables per-call executable overrides; normally configure executables in server environment instead |
 | `BAMBU_TEMPLATE_DIR` | `~/Sync/bambu/templates` | No | Named slicing-template registry |
-| `BAMBU_TEMPLATE_3MF_PATH` | | No | Default template 3MF for slicing |
+| `BAMBU_TEMPLATE_3MF_PATH` | | No | Default template 3MF for slicing. A 3MF that carries its own process settings slices with them instead |
 | `TEMP_DIR` | private folder under the system temporary directory | No | Intermediate files; each server instance gets its own folder unless explicitly configured. A relative path is resolved against the server's working directory |
 | `MCP_TRANSPORT` | `stdio` | No | Transport mode: `stdio` or `streamable-http` |
 | `MCP_HTTP_HOST` | `127.0.0.1` | No | HTTP bind address (HTTP transport only) |
@@ -148,14 +161,14 @@ FUSION_MCP_PORT=9877
 | `BLENDER_MCP_TIMEOUT_MS` | `120000` | No | Connection/discovery/call deadline, 100–300000 ms; interrupted edits are never retried automatically |
 | `BLENDER_MCP_BRIDGE_COMMAND` | | No | Legacy custom executable receiving `MCP_BLENDER_PAYLOAD`; separate from the standard MCP integration |
 | `FUSION_MCP_COMMAND` | | No | Trusted executable for the Fusion MCP server, normally `uvx` (or its full path) |
-| `FUSION_MCP_ARGS` | the pinned faust-machines arguments | No | JSON array of server arguments; no shell parsing. The default is `["--from","git+https://github.com/faust-machines/fusion360-mcp-server@19b9f1e95192","fusion360-mcp-server","--mode","socket"]` |
+| `FUSION_MCP_ARGS` | the pinned arguments | No | JSON array of server arguments; no shell parsing. The default is `["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]` |
 | `FUSION_MCP_TIMEOUT_MS` | `180000` | No | Connection/discovery/call deadline, 100–600000 ms; interrupted calls are never retried automatically |
 | `FUSION_MCP_HOST` | `localhost` | No | Where the Fusion360MCP add-in listens, passed to the Fusion MCP server |
 | `FUSION_MCP_PORT` | `9877` | No | The add-in's port. This bridge passes it to the Fusion MCP server, and `fusion_mcp_status` with `launch: true` starts Fusion with `open -a "Autodesk Fusion" --env FUSION_MCP_PORT=<port>`. The add-in and faust's own default is 9876, which Blender's MCP add-on holds; Fusion started from the Dock gets no environment and uses 9876 |
 | `BAMBU_CLI_FLATTEN` | automatic | No | Legacy setting; BBL profile resolution now always runs when profiles contain inheritance or includes. A false/unset value cannot bypass required machine G-code. Standalone custom files without dependencies pass through. See [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md). |
 | `BAMBU_PROFILES_ROOT` | derived from `SLICER_PATH` | No | Override path to the selected slicer's `Resources/profiles` directory containing `BBL`. BambuStudio, Orca, and FULU use this tree exclusively for bundled profiles. Useful for non-standard installs or dev environments. A relative path is resolved against the server's working directory. |
 
-SuperTack can be passed for pre-sliced print jobs, but BambuStudio CLI slicing currently fails fast for `supertack_plate` because the accepted CLI bed identifier is not verified. Use a pre-sliced 3MF for SuperTack until this is confirmed.
+`supertack_plate` slices with Bambu Studio's own `Supertack Plate` bed type, so the start G-code heats the bed to the filament's SuperTack temperature. Checked with a real Bambu Studio 02.08.02.61 slice on Nov 6 2026.
 
 ---
 
@@ -213,6 +226,13 @@ npm run package:mcpb
 ```
 
 This produces `bambu-printer-mcp.mcpb` in the repo root using a pinned packaging tool. Packaging installs production dependencies in a temporary directory, retains licenses and source, excludes local credentials and models, and leaves your development dependencies intact.
+
+The published desktop extension includes a native helper for Apple silicon and Intel Macs. It loads the networking plug-in from your Bambu Studio installation. The local packaging command above leaves the helper out by default. To include it when building on a Mac, run the following commands from the checkout.
+
+```sh
+npm run build:native:release
+NATIVE_HELPER_SHA256="$(shasum -a 256 native/macos-universal/bambu-native-print | cut -d ' ' -f 1)" npm run package:mcpb
+```
 
 ### Optional code mode
 

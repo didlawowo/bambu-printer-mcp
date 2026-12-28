@@ -1,7 +1,12 @@
 import { open } from 'node:fs/promises';
 import { promisify, TextDecoder } from 'node:util';
-import { inflateRaw } from 'node:zlib';
-import JSZip from 'jszip';
+import zlib, { inflateRaw } from 'node:zlib';
+let cachedJSZip;
+async function loadJSZip() {
+    if (!cachedJSZip)
+        cachedJSZip = (await import('jszip')).default;
+    return cachedJSZip;
+}
 // Fixed inspection limits, not caller-overridable printer safety options.
 export const MAX_PRINT_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
@@ -9,16 +14,24 @@ const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const inflate = promisify(inflateRaw);
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const fail = (message) => { throw new Error(`Print archive safety: ${message}`); };
-const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
-    let value = index;
-    for (let bit = 0; bit < 8; bit++)
-        value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
-    return value >>> 0;
-});
+const nativeCrc32 = typeof zlib.crc32 === 'function'
+    ? zlib.crc32
+    : undefined;
+let crcTable;
 function crc32(bytes) {
+    if (nativeCrc32)
+        return nativeCrc32(bytes) >>> 0;
+    if (!crcTable) {
+        crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+            let value = index;
+            for (let bit = 0; bit < 8; bit++)
+                value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+            return value >>> 0;
+        });
+    }
     let crc = 0xffffffff;
-    for (const byte of bytes)
-        crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+    for (let i = 0; i < bytes.length; i++)
+        crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[i]) & 0xff];
     return (crc ^ 0xffffffff) >>> 0;
 }
 /** Read no more than the fixed print-artifact limit, even if the file grows. */
@@ -187,10 +200,46 @@ function parseEntries(bytes) {
         return fail('unreferenced local ZIP data before the central directory');
     return entries;
 }
+async function inflateVerifiedEntry(entry) {
+    let data;
+    try {
+        data = entry.method === 0 ? entry.data : await inflate(entry.data, { maxOutputLength: Math.max(1, entry.uncompressed) });
+    }
+    catch {
+        return fail(`entry inflation exceeds its declared size or is corrupt: '${entry.name}'`);
+    }
+    if (data.length !== entry.uncompressed)
+        return fail(`uncompressed entry size mismatch for '${entry.name}'`);
+    if (crc32(data) !== entry.crc)
+        return fail(`entry CRC mismatch for '${entry.name}'`);
+    return data;
+}
+/**
+ * Inspect verified ZIP entries without inflating meshes, then inflate only named entries under
+ * archive.ts's fixed bounds (MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, native maxOutputLength, CRC32).
+ */
+export function inspectSafe3mfEntries(bytes) {
+    const entries = parseEntries(bytes);
+    const byName = new Map(entries.map(entry => [entry.name, entry]));
+    return {
+        has: (name) => byName.has(name),
+        names: () => [...byName.keys()],
+        sizeOf: (name) => byName.get(name)?.uncompressed,
+        read: async (name) => {
+            const entry = byName.get(name);
+            return entry ? inflateVerifiedEntry(entry) : undefined;
+        },
+    };
+}
+export async function inspectSafe3mfFile(filePath) {
+    const bytes = await readBoundedPrintFile(filePath);
+    return { bytes, archive: inspectSafe3mfEntries(bytes) };
+}
 /** Bounded native inflation prevents false size fields from making JSZip allocate
  * unbounded output. Populate JSZip only with the verified, uniquely named bytes. */
 export async function loadSafe3mfArchive(bytes) {
     const entries = parseEntries(bytes);
+    const JSZip = await loadJSZip();
     const zip = new JSZip();
     for (const entry of entries) {
         let data;

@@ -1,3 +1,4 @@
+import {trackedMkdtempSync} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +31,7 @@ async function assertProcessExited(pid) {
 }
 
 async function start(t, mode = "normal", overrides = {}) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-blender-test-"));
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-blender-test-"));
   const logPath = path.join(directory, "peer.jsonl");
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -171,6 +172,18 @@ test("Blender standard edit previews without launching and exports a verified ne
   assert.deepEqual(fs.readdirSync(peer.directory).sort(), [path.basename(output), "peer.jsonl"].sort());
 });
 
+for (const mode of ["json-stdout", "structured-stdout"]) {
+  test(`Blender exports a verified STL from ${mode}`, async (t) => {
+    const peer = await start(t, mode);
+    const output = path.join(peer.directory, 'edited "quoted".stl');
+    const result = await peer.call("blender_mcp_edit_model", { stl_path: sample, output_path: output, operations: ["decimate:1"], execute: true });
+    assert.equal(result.isError, undefined, errorText(result));
+    assert.equal(data(result).output_verified, true);
+    assert.equal(fs.statSync(output).size, 134);
+    assert.deepEqual(fs.readdirSync(peer.directory).sort(), [path.basename(output), "peer.jsonl"].sort());
+  });
+}
+
 test("Blender edit discovery requires output_path for standard MCP while preserving legacy-only requests", async (t) => {
   await t.test("standard configuration advertises the output required by preview and execution", async (t) => {
     const peer = await start(t);
@@ -202,7 +215,7 @@ test("Blender edit discovery requires output_path for standard MCP while preserv
 });
 
 test("Blender standard edits reject text errors, missing receipts and invalid output instead of reporting success", async (t) => {
-  for (const mode of ["text-error", "wrong-receipt", "no-output", "bad-output"]) {
+  for (const mode of ["text-error", "wrong-receipt", "no-output", "bad-output", "json-wrong-receipt", "structured-wrong-receipt", "json-error", "structured-error"]) {
     await t.test(mode, async (t) => {
       const peer = await start(t, mode);
       const output = path.join(peer.directory, "edited.stl");
@@ -264,4 +277,28 @@ test("Legacy Blender bridge reports process completion honestly and rejects expl
       }
     });
   }
+});
+
+test("blender_mcp_setup reads the running add-on's own handshake through the configured bridge", async (t) => {
+  // A stand-in uvx: `python -c` answers the package's add-on inspection; anything else runs the Blender MCP peer.
+  const tools = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-blender-setup-"));
+  const addons = path.join(tools, "Library", "Application Support", "Blender", "5.0", "scripts", "addons");
+  fs.mkdirSync(addons, { recursive: true });
+  fs.writeFileSync(path.join(addons, "addon.py"), 'bl_info = {"name": "MCP for Blender"}\nADDON_PROTOCOL_VERSION = 15\n');
+  const report = JSON.stringify({ version: "2.2.7", protocol: 15, files: [{ path: path.join(addons, "addon.py"), protocol: 15 }] });
+  const uvx = path.join(tools, "uvx");
+  fs.writeFileSync(uvx, `#!/bin/sh\ncase " $* " in *" python "*) printf '%s\\n' '${report}' ;; *) exec '${process.execPath}' '${fixture}' addon ;; esac\n`, { mode: 0o755 });
+  // Blender is listening: something answers on the add-on's port.
+  const net = await import("node:net");
+  const listener = net.createServer(socket => socket.destroy());
+  await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve));
+  t.after(() => { listener.close(); fs.rmSync(tools, { recursive: true, force: true }); });
+  const peer = await start(t, "addon", { BLENDER_MCP_COMMAND: uvx, BLENDER_MCP_ARGS: '["blender-mcp"]', BLENDER_HOST: "127.0.0.1", BLENDER_PORT: String(listener.address().port) });
+  const result = await peer.call("blender_mcp_setup", {});
+  assert.equal(result.isError, undefined, errorText(result));
+  const setup = data(result);
+  assert.equal(setup.listening, true);
+  assert.deepEqual(setup.live, { up_to_date: false, protocol_version: 14, expected_protocol_version: 15, blender_version: "5.0.1" });
+  assert.deepEqual(setup.target, { path: path.join(addons, "addon.py"), protocol: 15 }, "the running Blender's 5.0 folder");
+  assert.equal(setup.current, true, "on disk it is current; the running Blender has the old add-on loaded");
 });

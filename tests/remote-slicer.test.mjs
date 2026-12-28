@@ -1,3 +1,4 @@
+import {trackedMkdtemp} from './support/temp.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -14,7 +15,7 @@ async function artifact({ model = 'p1s', nozzle = '0.4', plate = 1, command = 'G
 }
 
 async function fixture(t, handler) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bambu-remote-test-'));
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'bambu-remote-test-'));
   const profiles = path.join(dir, 'profiles');
   const write = async (kind, profile) => {
     const folder = path.join(profiles, 'BBL', kind);
@@ -162,9 +163,15 @@ test('remote async failure is terminal and never automatically resubmits', async
 });
 
 test('remote deadline aborts a stalled response without retry and warns that work may continue', async t => {
-  const f = await fixture(t, () => {});
+  let received;
+  const arrived = new Promise(resolve => { received = resolve; });
+  const f = await fixture(t, () => received());
   process.env.SLICER_API_TIMEOUT_MS = '50';
-  await assert.rejects(f.slice(), /timed out.*may continue/i);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const rejected = assert.rejects(f.slice(), /timed out.*may continue/i);
+  await arrived; // Exercise a dispatched request, independent of CPU/IO scheduling.
+  t.mock.timers.tick(50);
+  await rejected;
   assert.equal(f.requests.length, 1);
 });
 
@@ -231,15 +238,32 @@ test('remote cancellation during HTTP aborts the wait and never resubmits', asyn
 });
 
 test('remote deadline also aborts a stalled response body', async t => {
+  let consumed;
+  const reading = new Promise(resolve => { consumed = resolve; });
+  const read = ReadableStreamDefaultReader.prototype.read;
+  const chunks = new WeakMap();
+  t.mock.method(ReadableStreamDefaultReader.prototype, 'read', async function (...args) {
+    const part = await read.apply(this, args);
+    if (part.value) {
+      const text = (chunks.get(this) ?? '') + new TextDecoder().decode(part.value);
+      chunks.set(this, text);
+      if (text === 'unfinished result') consumed();
+    }
+    return part;
+  });
   const f = await fixture(t, (_req, res) => { res.writeHead(200); res.write('unfinished result'); });
   process.env.SLICER_API_TIMEOUT_MS = '50';
-  await assert.rejects(f.slice(), /timed out.*may continue/i);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const rejected = assert.rejects(f.slice(), /timed out.*may continue/i);
+  await reading; // Headers and a body chunk were consumed; the remaining body is stalled.
+  t.mock.timers.tick(50);
+  await rejected;
   assert.equal(f.requests.length, 1);
 });
 
 async function mcpFixture(t, f) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const { StdioClientTransport } = await import('./support/stdio.mjs');
   const { fileURLToPath, pathToFileURL } = await import('node:url');
   const root = fileURLToPath(new URL('..', import.meta.url));
   const eventsPath = path.join(f.dir, 'printer-events.jsonl');
@@ -270,7 +294,7 @@ async function mcpFixture(t, f) {
       BAMBU_TOKEN: 'DUMMY_TOKEN', BAMBU_PRINTER_ACCESS_TOKEN: 'DUMMY_TOKEN',
       PRINTER_HOST: '127.0.0.1', BAMBU_PRINTER_HOST: '127.0.0.1',
       BAMBU_NOZZLE_TYPE: '', BAMBU_NOZZLE_VOLUME_TYPE: '', NOZZLE_DIAMETER: '0.4', BED_TYPE: 'textured_plate',
-      BAMBU_NETWORK_BRIDGE_COMMAND: '', BAMBU_REQUIRE_CONFIRMATION: '1', BAMBU_DISPATCH_CHECK_MS: '0',
+      BAMBU_NETWORK_BRIDGE_COMMAND: '', BAMBU_DISPATCH_CHECK_MS: '0',
       TEMP_DIR: path.join(f.dir, 'mcp-output'),
     },
   });
